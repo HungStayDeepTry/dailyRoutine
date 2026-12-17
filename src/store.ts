@@ -71,7 +71,8 @@ function decodeNotebook(raw: unknown): Notebook {
   return Object.fromEntries(records) as Notebook
 }
 
-const storageKey = 'daily-english.v1'
+export const onPages = import.meta.env.MODE === 'pages'
+const storageKey = onPages ? import.meta.env.BASE_URL + 'daily-english.v1' : 'daily-english.v1'
 let notebook: Notebook = {}
 let notice = ''
 try {
@@ -194,6 +195,7 @@ export async function synchronize() {
   }
 }
 async function refreshStatus() {
+  if (onPages) return false
   try {
     const r = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(7000) })
     if (!r.ok || !r.headers.get('content-type')?.includes('application/json')) return
@@ -210,9 +212,11 @@ async function refreshStatus() {
 export async function checkStatus() {
   if (await refreshStatus()) await synchronize()
 }
-window.addEventListener('online', checkStatus)
-window.addEventListener('focus', checkStatus)
-void checkStatus()
+if (!onPages) {
+  window.addEventListener('online', checkStatus)
+  window.addEventListener('focus', checkStatus)
+  void checkStatus()
+}
 
 export type ChatRequest = {
   level: string
@@ -228,7 +232,7 @@ export async function askAI(req: ChatRequest, signal?: AbortSignal, update?: (tx
   if (!status.ready) {
     if (local.ready) return askLocal(req, signal, update)
     if (local.loading) throw Error(local.label)
-    throw Error('Vào Cài đặt để bật AI trên máy hoặc kết nối Cloudflare.')
+    throw Error('Vào Cài đặt để bật AI trên máy.')
   }
   try {
     return await streamChat(req, signal, update)

@@ -38,7 +38,7 @@ import {
   type Profile,
 } from './data'
 import { material, topics, type Level, type Topic } from './lessons/curriculum'
-import { askAI, checkStatus, put, toggleLocal, useBook } from './store'
+import { askAI, checkStatus, onPages, put, toggleLocal, useBook } from './store'
 import type { TalkSetup } from './Talk'
 import type { useVoice } from './voice'
 
@@ -137,9 +137,11 @@ export function Settings({ profile, save }: { profile: Profile; save: (p: Profil
         <div className="soft">
           <div className="row">
             <b>Kết nối AI</b>
-            <button type="button" className="icon" aria-label="Kiểm tra kết nối" onClick={checkStatus}>
-              <RefreshCcw size={16} />
-            </button>
+            {!onPages && (
+              <button type="button" className="icon" aria-label="Kiểm tra kết nối" onClick={checkStatus}>
+                <RefreshCcw size={16} />
+              </button>
+            )}
           </div>
           <p>
             {status.ready
@@ -148,7 +150,9 @@ export function Settings({ profile, save }: { profile: Profile; save: (p: Profil
                 ' / ' +
                 status.limit.toLocaleString('vi-VN') +
                 ' Neurons ước tính hôm nay.'
-              : 'Đang dùng bài học trên máy. Xem mục Kết nối Cloudflare trong README của dự án để bật hội thoại AI và đồng bộ.'}
+              : onPages
+                ? 'AI chạy trên thiết bị của bạn. Tiến độ và lịch sử trò chuyện chỉ lưu trong trình duyệt này.'
+                : 'Đang dùng bài học trên máy. Xem mục Kết nối Cloudflare trong README của dự án để bật hội thoại AI và đồng bộ.'}
           </p>
           {!status.ready && (
             <>
