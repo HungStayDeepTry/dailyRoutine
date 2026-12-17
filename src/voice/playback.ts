@@ -1,8 +1,46 @@
-import { infer } from './models'
+import { infer, prepareVoice } from './models'
 
 export function isVietnamese(text: string) {
   return /[ăâđêôơưạ-ỹ]/i.test(text)
 }
+
+// Preserve the rhythm of a short turn. Only split long readings at a sentence or clause boundary.
+function speechParts(message: string) {
+  const text = message
+    .replace(/[*#_§\x60]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const chunks: string[] = []
+  const sentences =
+    typeof Intl.Segmenter === 'function'
+      ? Array.from(new Intl.Segmenter('en', { granularity: 'sentence' }).segment(text), (s) => s.segment)
+      : [text]
+  for (const sentence of sentences) {
+    let rest = sentence.trim()
+    while (rest) {
+      let end = rest.length
+      if (end > 205) {
+        const before = rest.slice(0, 205)
+        const pause = Math.max(
+          before.lastIndexOf(', '),
+          before.lastIndexOf('; '),
+          before.lastIndexOf(' — '),
+        )
+        end = pause > 80 ? pause + 1 : before.lastIndexOf(' ')
+        if (end < 1) end = 205
+      }
+      const part = rest.slice(0, end).trim()
+      const last = chunks.at(-1)
+      if (last && last.length + part.length < 205 && isVietnamese(last) === isVietnamese(part))
+        chunks[chunks.length - 1] += ' ' + part
+      else chunks.push(part)
+      rest = rest.slice(end).trim()
+    }
+  }
+  return chunks
+}
+
+export type PlaybackState = 'idle' | 'preparing' | 'playing'
 
 // One queue per conversation. Abort clears both playing and queued phrases.
 export class Playback {
@@ -10,13 +48,14 @@ export class Playback {
   private controller = new AbortController()
   private queue: Promise<void> = Promise.resolve()
   private pending = 0
-  private neuralUnavailable = false
-  private stateChanged: (speaking: boolean) => void
+  private retryAt = 0
+  private stateChanged: (state: PlaybackState) => void
   private notify: (error: string) => void
   private lastText = ''
   private lastEnded = 0
+  private replay?: { text: string; speed: number; buffer: AudioBuffer }
 
-  constructor(stateChanged: (speaking: boolean) => void, notify: (error: string) => void) {
+  constructor(stateChanged: (state: PlaybackState) => void, notify: (error: string) => void) {
     this.stateChanged = stateChanged
     this.notify = notify
   }
@@ -48,7 +87,17 @@ export class Playback {
       if (!window.speechSynthesis) return reject(new Error('Trình duyệt chưa hỗ trợ đọc mẫu.'))
       const utterance = new SpeechSynthesisUtterance(text)
       utterance.lang = isVietnamese(text) ? 'vi-VN' : 'en-US'
+      if (utterance.lang === 'en-US') {
+        const voices = window.speechSynthesis.getVoices().filter((v) => /^en[-_]US$/i.test(v.lang))
+        const preferred =
+          voices.find((v) => /natural|premium|enhanced/i.test(v.name)) ||
+          voices.find((v) => /google us english|samantha|ava|allison/i.test(v.name))
+        if (preferred) utterance.voice = preferred
+      }
       utterance.rate = speed
+      utterance.onstart = () => {
+        if (!signal.aborted) this.stateChanged('playing')
+      }
       const finish = () => {
         signal.removeEventListener('abort', finish)
         resolve()
@@ -65,11 +114,19 @@ export class Playback {
   }
 
   private async local(text: string, speed: number, signal: AbortSignal) {
-    const { rate, samples } = await infer({ text, speed })
-    if (signal.aborted) return
+    // Keep just the latest phrase so replay can start immediately.
+    let buffer = this.replay?.text === text && this.replay.speed === speed ? this.replay.buffer : null
+    if (!buffer) {
+      await prepareVoice()
+      if (signal.aborted) return
+      const { rate, samples } = await infer({ text, speed })
+      if (signal.aborted) return
+      buffer = this.unlock().createBuffer(1, samples.length, rate)
+      buffer.getChannelData(0).set(samples)
+      this.replay = { text, speed, buffer }
+    }
     const context = this.unlock()
-    const buffer = context.createBuffer(1, samples.length, rate)
-    buffer.getChannelData(0).set(samples)
+    if (context.state !== 'running') throw new Error('Audio unavailable')
     const source = context.createBufferSource()
     source.buffer = buffer
     source.connect(context.destination)
@@ -82,29 +139,30 @@ export class Playback {
         resolve()
       }
       source.start()
+      this.stateChanged('playing')
     })
   }
 
   speak(message: string, speed: number, neural: boolean) {
-    const clean = message.replace(/[*#_§\x60]/g, '').trim()
-    if (!clean) return
+    const parts = speechParts(message)
+    if (!parts.length) return
     const signal = this.controller.signal
-    const parts = clean.match(/.{1,190}(?:\s+|$)|.{1,190}/g) ?? [clean]
     this.pending++
-    this.stateChanged(true)
+    if (this.pending === 1) this.stateChanged('preparing')
     this.queue = this.queue
       .then(async () => {
         for (const text of parts) {
           if (signal.aborted) return
           this.lastText = text
-          if (neural && !this.neuralUnavailable && !isVietnamese(text)) {
+          this.stateChanged('preparing')
+          if (neural && Date.now() >= this.retryAt && !isVietnamese(text)) {
             try {
               await this.local(text, speed, signal)
               continue
             } catch {
               if (signal.aborted) return
-              this.neuralUnavailable = true
-              this.notify('Đang dùng giọng đọc của máy vì chưa tải được Kokoro.')
+              this.retryAt = Date.now() + 30_000
+              this.notify('Chưa phát được giọng Heart. Tạm dùng giọng đọc của máy.')
             }
           }
           await this.browser(text, speed, signal)
@@ -117,7 +175,7 @@ export class Playback {
         if (signal.aborted) return
         this.lastEnded = performance.now()
         this.pending--
-        if (!this.speaking) this.stateChanged(false)
+        if (!this.speaking) this.stateChanged('idle')
       })
   }
 
@@ -127,11 +185,12 @@ export class Playback {
     this.queue = Promise.resolve()
     this.pending = 0
     window.speechSynthesis?.cancel()
-    this.stateChanged(false)
+    this.stateChanged('idle')
   }
 
   dispose() {
     this.cancel()
+    this.replay = undefined
     void this.context?.close()
     this.context = undefined
   }

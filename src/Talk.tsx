@@ -5,11 +5,14 @@ import {
   Check,
   CircleStop,
   FileText,
+  Headphones,
+  Keyboard,
   Mic,
   MicOff,
   Pencil,
   PhoneOff,
   Play,
+  RotateCcw,
   Send,
   Settings2,
   Sparkles,
@@ -29,7 +32,7 @@ import {
   type Message,
   type Profile,
 } from './data'
-import { assessPronunciation, useVoice } from './voice'
+import { assessPronunciation, prepareVoice, useVoice } from './voice'
 import { Attachment, type DocumentPart } from './Attachment'
 import './talk.css'
 
@@ -44,7 +47,7 @@ type Props = {
   onEnd: (completed: boolean, note: string) => void
 }
 const prompts = [
-  'Chat like a friend. Ask a single short follow-up in English.',
+  'Chat casually. Keep each turn to about 20 words.',
   'Play the other person in a realistic roleplay. Start in character and introduce an unexpected constraint.',
   'Give one quick real-life situation at a time. Wait for my spontaneous reply.',
   'Model one short English phrase, then wait for me to repeat it. Give another when I am ready.',
@@ -94,6 +97,8 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   const preparing = !status.ready && local.loading
   const [session, setSession] = useState(() => startConversation(initial, day))
   const [options, showOptions] = useState(false)
+  const [showText, setShowText] = useState(false)
+  const [voiceLoading, setVoiceLoading] = useState(false)
   const [speakOn, setSpeakOn] = useState(true)
   const speakerEnabled = useRef(true)
   const [text, setText] = useState('')
@@ -134,6 +139,22 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   const key = 'chat/' + session.id
 
   const completed = useRef(false)
+  useEffect(() => {
+    let active = true
+    const natural = profile.voice !== 'device'
+    setVoiceLoading(natural)
+    if (natural) {
+      // Playback retries on demand and switches to a system voice if loading fails.
+      void prepareVoice()
+        .catch(() => {})
+        .finally(() => {
+          if (active) setVoiceLoading(false)
+        })
+    }
+    return () => {
+      active = false
+    }
+  }, [profile.voice])
   function warmUp() {
     setPracticeOnly(false)
     setWarning('')
@@ -165,7 +186,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   useEffect(() => {
     const box = listRef.current
     if (box) box.scrollTop = box.scrollHeight
-  }, [session, partial, warning, loading])
+  }, [session, partial, warning, loading, showText])
 
   function stopAnswer() {
     controller.current?.abort()
@@ -188,6 +209,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   ) {
     const clean = input.trim()
     if (!clean || ending) return
+    if (speakerEnabled.current) voice.unlock()
     if (/check my pronunciation|sửa phát âm|kiểm tra phát âm/i.test(clean)) {
       openPractice([...session.messages].reverse().find((m) => m.role === 'user')?.content || starter[4])
       setText('')
@@ -233,16 +255,8 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     if (!seconds && !retry) setText('')
     setWarning('')
     setLoading(true)
-    let spoken = 0
     const update = (value: string) => {
-      setPartial(value)
-      if (speakerEnabled.current && !feedback) {
-        const complete = value.slice(spoken).match(/^[\s\S]*?[.!?](?:\s+|$)/)?.[0]
-        if (complete) {
-          voice.speak(complete)
-          spoken += complete.length
-        }
-      }
+      if (!abort.signal.aborted) setPartial(value)
     }
     try {
       let answer: string
@@ -272,7 +286,6 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
           abort.signal,
           update,
         )
-        if (target) answer = '“' + target + '”\n\n' + answer
       } else {
         const turn = base.messages.filter((m) => m.role === 'user').length
         answer = opening
@@ -282,8 +295,10 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
           answer = material(topics[turn % topics.length].id, profile.level).phrases[0].en
       }
       if (abort.signal.aborted) return
-      if (speakerEnabled.current && !feedback && answer.slice(spoken).trim())
-        voice.speak(answer.slice(spoken))
+      // Render short turns together so the voice can carry intonation across sentences.
+      // For corrections, speak the corrected version without reading the original mistake aloud.
+      if (speakerEnabled.current) voice.speak(answer)
+      if (target) answer = '“' + target + '”\n\n' + answer
       save({ ...base, messages: [...base.messages, { role: 'assistant', content: answer, feedback }] })
     } catch (error) {
       if (!abort.signal.aborted) {
@@ -364,8 +379,46 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     voice.cancel()
     voice.speak(s)
   }
+  function toggleMic() {
+    if (voice.active) {
+      voice.stop()
+      stopAnswer()
+      return
+    }
+    setShowText(false)
+    if (!started.current) started.current = Date.now()
+    void voice.start()
+  }
+  function toggleKeyboard() {
+    if (!showText && voice.active) voice.stop()
+    setShowText(!showText)
+  }
+  function openWithAI() {
+    const prompt =
+      index === 0 && !session.topic
+        ? 'Ask me one short, casual question about my day. Say only the question.'
+        : 'Start our conversation with one short line in character. Say only your line.'
+    void submit(prompt, undefined, false, true)
+  }
+  const lastAnswer = session.messages.findLast((m) => m.role === 'assistant')
+  const talking = voice.speaking || loading
+  const callStatus = voice.speaking
+    ? voice.status
+    : loading
+      ? preparing
+        ? 'Đang chuẩn bị AI'
+        : 'Đang suy nghĩ…'
+      : voice.active
+        ? voice.status
+        : started.current
+          ? 'Mic đang tắt'
+          : 'Bật mic và nói bằng tiếng Anh'
+  const retry = () => {
+    const last = session.messages.at(-1)
+    if (last?.role === 'user') void submit(last.content, last.spoken, last.feedback, false, true)
+  }
   return (
-    <section className="talk-shell">
+    <section className={'talk-shell ' + (showText ? 'with-text' : 'voice-only')} aria-label="Trò chuyện">
       <div className="talk-top">
         <div className="row talk-header">
           <button className="pill" onClick={() => showOptions(true)}>
@@ -377,23 +430,49 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             <Settings2 size={21} />
           </button>
         </div>
-        <Orb live={voice.active || voice.speaking} />
-        <h2>{session.topic || (practiceOnly ? 'Luyện theo mẫu' : 'Trò chuyện với AI')}</h2>
-        <p aria-live="polite">
-          {preparing && !voice.active
-            ? loading
-              ? 'Đã nhận yêu cầu'
-              : 'Anh có thể gửi câu đầu tiên ngay'
-            : loading && !preparing && !voice.speaking
-              ? 'Đang trả lời…'
-              : voice.status}
-        </p>
+        <div className={'call-stage' + (voice.playing ? ' responding' : '')}>
+          <Orb live={voice.active || voice.speaking || loading} />
+          <h2>{session.topic || (practiceOnly ? 'Luyện theo mẫu' : 'Trò chuyện với AI')}</h2>
+          <p role="status" className="call-status">
+            {voice.active && !talking && <span aria-hidden="true" />}
+            {callStatus}
+          </p>
+          {!showText && (
+            <div className="call-actions">
+              {talking ? (
+                <button className="pill" onClick={stopAnswer}>
+                  <CircleStop size={16} /> Ngắt lời
+                </button>
+              ) : !speakOn ? (
+                <span>Loa đang tắt</span>
+              ) : lastAnswer ? (
+                <button
+                  className="pill"
+                  onClick={() =>
+                    listen(
+                      lastAnswer.feedback
+                        ? lastAnswer.content.split('”\n\n').at(-1)!
+                        : lastAnswer.content,
+                    )
+                  }
+                >
+                  <RotateCcw size={15} /> Nghe lại
+                </button>
+              ) : (
+                <button className="pill" onClick={openWithAI}>
+                  <Play size={15} /> {practiceOnly ? 'Nghe câu gợi ý' : 'Để AI mở lời'}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
         <div className="talk-controls">
           <button
             className="round"
             title={speakOn ? 'Tắt loa' : 'Bật loa'}
             aria-label={speakOn ? 'Tắt loa' : 'Bật loa'}
             onClick={() => {
+              if (!speakOn) voice.unlock()
               voice.cancel()
               speakerEnabled.current = !speakOn
               setSpeakOn(!speakOn)
@@ -402,14 +481,9 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             {speakOn ? <Volume2 /> : <VolumeX />}
           </button>
           <button
-            className="primary"
-            onClick={() => {
-              if (voice.active) voice.stop()
-              else {
-                if (!started.current) started.current = Date.now()
-                void voice.start()
-              }
-            }}
+            className={'primary mic-control' + (voice.active ? ' listening' : '')}
+            aria-pressed={voice.active}
+            onClick={toggleMic}
           >
             {voice.active ? <MicOff size={19} /> : <Mic size={19} />}
             {voice.active ? 'Tắt mic' : 'Bật mic'}
@@ -418,31 +492,40 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             <PhoneOff size={19} />
           </button>
         </div>
-        {voice.error && <p className="warning">{voice.error}</p>}
-      </div>
-      <div className="chat-box">
-        <div className="row chat-label">
-          <h3>Hội thoại</h3>
-          <div className="chat-tools">
+        <div className="call-links">
+          <button className="text-link" aria-expanded={showText} onClick={toggleKeyboard}>
+            {showText ? <Headphones size={16} /> : <Keyboard size={17} />}
+            {showText ? 'Chỉ nghe nói' : 'Bàn phím'}
+          </button>
+          {!showText && (
             <button
               className="text-link"
               onClick={() =>
-                openPractice(
-                  isPractice ? starter[index] : session.messages.at(-1)?.content || starter[4],
-                )
+                openPractice(isPractice ? starter[index] : lastAnswer?.content || starter[4])
               }
             >
-              <AudioLines size={16} />
-              Phát âm
+              <AudioLines size={16} /> Phát âm
             </button>
-            {startedChat && hasAnswer && (
-              <button onClick={finish} className="text-link">
-                <Check size={16} />
-                {initial.routine ? 'Xong bài nói' : 'Kết thúc'}
-              </button>
-            )}
-          </div>
+          )}
         </div>
+        {voice.error && (
+          <p className="warning" role="alert">
+            {voice.error}
+          </p>
+        )}
+      </div>
+      <div className="call-updates">
+        {!showText && warning && warning !== local.error && (
+          <p className="warning" role="alert">
+            {warning}
+          </p>
+        )}
+        {!showText && retryLast && !loading && !file && (
+          <button className="text-link" onClick={retry}>
+            Thử lại câu vừa nói
+          </button>
+        )}
+        {voiceLoading && !preparing && <small>Đang chuẩn bị giọng Heart · Lần đầu khoảng 95 MB</small>}
         {preparing && (
           <div className="model-note">
             <span>{local.label}</span>
@@ -471,139 +554,153 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             ngữ cảnh.
           </small>
         )}
-        <div className="messages" ref={listRef}>
-          {!session.messages.length && !loading && (
-            <div className="start-talk">
-              <p>{match?.goal || 'Anh có thể bật mic để nói, gõ tin nhắn hoặc gửi tài liệu.'}</p>
+      </div>
+      {showText && (
+        <div className="chat-box">
+          <div className="row chat-label">
+            <h3>Hội thoại</h3>
+            <div className="chat-tools">
               <button
-                className="pill"
+                className="text-link"
                 onClick={() =>
-                  submit('Begin this conversation. Give me the first prompt.', undefined, false, true)
+                  openPractice(
+                    isPractice ? starter[index] : session.messages.at(-1)?.content || starter[4],
+                  )
                 }
               >
-                <Play size={15} />
-                {practiceOnly ? 'Nghe câu gợi ý' : 'Để AI mở lời'}
+                <AudioLines size={16} />
+                Phát âm
               </button>
-              {isPractice && (
-                <button className="pill" onClick={() => openPractice(intro)}>
-                  Thu âm và luyện lại
+              {startedChat && hasAnswer && (
+                <button onClick={finish} className="text-link">
+                  <Check size={16} />
+                  {initial.routine ? 'Xong bài nói' : 'Kết thúc'}
                 </button>
               )}
             </div>
-          )}
-          {session.messages.map((m, i) => (
-            <div className={'entry ' + m.role} key={session.id + i}>
-              <div className={'bubble ' + m.role}>
-                {m.file && (
-                  <small>
-                    <FileText size={15} />
-                    {m.file}
-                  </small>
-                )}
-                {m.feedback && m.role === 'assistant' && <b>Nhận xét theo yêu cầu</b>}
-                {m.content}
-              </div>
-              <div className="message-actions">
-                <button title="Nghe mẫu" aria-label="Nghe mẫu" onClick={() => listen(m.content)}>
-                  <Volume2 size={15} />
-                </button>
-                <button title="Nói lại" aria-label="Nói lại" onClick={() => openPractice(m.content)}>
-                  <Mic size={15} />
-                </button>
-                <button
-                  title="Lưu vào sổ tay"
-                  aria-label="Lưu vào sổ tay"
-                  onClick={() => {
-                    setMeaning('')
-                    setSaving(m.content)
-                  }}
-                >
-                  {db[cardKey(m.content)]?.value ? <Check size={15} /> : <Bookmark size={15} />}
-                </button>
-              </div>
-            </div>
-          ))}
-          {loading && (
-            <div className="bubble assistant" aria-live="polite">
-              {partial || (preparing ? 'AI sẽ trả lời khi tải xong.' : '…')}
-            </div>
-          )}
-          {warning && warning !== local.error && <p className="warning">{warning}</p>}
-          {retryLast && !loading && !file && (
-            <button
-              className="text-link"
-              onClick={() => {
-                const last = session.messages.at(-1)
-                if (last?.role === 'user')
-                  void submit(last.content, last.spoken, last.feedback, false, true)
-              }}
-            >
-              Thử lại câu vừa gửi
-            </button>
-          )}
-        </div>
-        {hasAnswer && !practiceOnly && !loading && (
-          <button
-            className="correct text-link"
-            onClick={() => submit('Please correct my last sentence.', undefined, true)}
-          >
-            <Sparkles size={14} />
-            Sửa câu vừa nói
-          </button>
-        )}
-        {(file || document) && (
-          <div className="document">
-            <FileText size={16} />
-            {(file || document)?.name}
-            <button
-              aria-label="Gỡ tài liệu"
-              onClick={() => {
-                attach(null)
-                keepDocument(null)
-              }}
-            >
-              <X size={15} />
-            </button>
           </div>
-        )}
-        <form
-          className="composer"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (loading) stopAnswer()
-            else void submit(text || (file ? 'Please read this aloud.' : ''))
-          }}
-        >
-          <Attachment
-            localOnly={!status.ready}
-            value={file}
-            onChange={attach}
-            speak={listen}
-            cancel={voice.cancel}
-          />
-          <textarea
-            aria-label="Tin nhắn"
-            maxLength={16000}
-            rows={1}
-            placeholder="Nhập tin nhắn hoặc nhờ sửa câu…"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                e.currentTarget.form?.requestSubmit()
-              }
+          <div className="messages" ref={listRef}>
+            {!session.messages.length && !loading && (
+              <div className="start-talk">
+                <p>{match?.goal || 'Anh có thể bật mic để nói, gõ tin nhắn hoặc gửi tài liệu.'}</p>
+                <button className="pill" onClick={openWithAI}>
+                  <Play size={15} />
+                  {practiceOnly ? 'Nghe câu gợi ý' : 'Để AI mở lời'}
+                </button>
+                {isPractice && (
+                  <button className="pill" onClick={() => openPractice(intro)}>
+                    Thu âm và luyện lại
+                  </button>
+                )}
+              </div>
+            )}
+            {session.messages.map((m, i) => (
+              <div className={'entry ' + m.role} key={session.id + i}>
+                <div className={'bubble ' + m.role}>
+                  {m.file && (
+                    <small>
+                      <FileText size={15} />
+                      {m.file}
+                    </small>
+                  )}
+                  {m.feedback && m.role === 'assistant' && <b>Nhận xét theo yêu cầu</b>}
+                  {m.content}
+                </div>
+                <div className="message-actions">
+                  <button title="Nghe mẫu" aria-label="Nghe mẫu" onClick={() => listen(m.content)}>
+                    <Volume2 size={15} />
+                  </button>
+                  <button title="Nói lại" aria-label="Nói lại" onClick={() => openPractice(m.content)}>
+                    <Mic size={15} />
+                  </button>
+                  <button
+                    title="Lưu vào sổ tay"
+                    aria-label="Lưu vào sổ tay"
+                    onClick={() => {
+                      setMeaning('')
+                      setSaving(m.content)
+                    }}
+                  >
+                    {db[cardKey(m.content)]?.value ? <Check size={15} /> : <Bookmark size={15} />}
+                  </button>
+                </div>
+              </div>
+            ))}
+            {loading && (
+              <div className="bubble assistant" aria-live="polite">
+                {partial || (preparing ? 'AI sẽ trả lời khi tải xong.' : '…')}
+              </div>
+            )}
+            {warning && warning !== local.error && <p className="warning">{warning}</p>}
+            {retryLast && !loading && !file && (
+              <button className="text-link" onClick={retry}>
+                Thử lại câu vừa gửi
+              </button>
+            )}
+          </div>
+          {hasAnswer && !practiceOnly && !loading && (
+            <button
+              className="correct text-link"
+              onClick={() => submit('Please correct my last sentence.', undefined, true)}
+            >
+              <Sparkles size={14} />
+              Sửa câu vừa nói
+            </button>
+          )}
+          {(file || document) && (
+            <div className="document">
+              <FileText size={16} />
+              {(file || document)?.name}
+              <button
+                aria-label="Gỡ tài liệu"
+                onClick={() => {
+                  attach(null)
+                  keepDocument(null)
+                }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+          )}
+          <form
+            className="composer"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (loading) stopAnswer()
+              else void submit(text || (file ? 'Please read this aloud.' : ''))
             }}
-          />
-          <button
-            className="send"
-            aria-label={loading ? 'Dừng phản hồi' : 'Gửi'}
-            disabled={!text.trim() && !file && !loading}
           >
-            {loading ? <CircleStop size={19} /> : <Send size={17} />}
-          </button>
-        </form>
-      </div>
+            <Attachment
+              localOnly={!status.ready}
+              value={file}
+              onChange={attach}
+              speak={listen}
+              cancel={voice.cancel}
+            />
+            <textarea
+              aria-label="Tin nhắn"
+              maxLength={16000}
+              rows={1}
+              placeholder="Nhập tin nhắn hoặc nhờ sửa câu…"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  e.currentTarget.form?.requestSubmit()
+                }
+              }}
+            />
+            <button
+              className="send"
+              aria-label={loading ? 'Dừng phản hồi' : 'Gửi'}
+              disabled={!text.trim() && !file && !loading}
+            >
+              {loading ? <CircleStop size={19} /> : <Send size={17} />}
+            </button>
+          </form>
+        </div>
+      )}
       {options && (
         <Modal title="Chế độ nói" close={() => showOptions(false)}>
           <h2>Cuộc trò chuyện mới</h2>

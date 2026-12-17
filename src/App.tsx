@@ -392,7 +392,9 @@ export function App() {
                     ? 'Luyện nói tự do cùng bạn đồng hành'
                     : local.loading
                       ? local.label
-                      : 'AI tự tải khi vào học · Lần đầu khoảng 390 MB'}
+                      : profile.voice === 'device'
+                        ? 'AI tự tải khi vào học · Lần đầu khoảng 390 MB'
+                        : 'AI và giọng Mỹ tự tải · Lần đầu khoảng 485 MB'}
                 </p>
                 <button onClick={() => openTalk()} className="primary">
                   <Mic size={17} />

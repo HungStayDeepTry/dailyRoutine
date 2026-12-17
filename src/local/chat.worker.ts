@@ -19,7 +19,7 @@ function send(message: Reply) {
 }
 
 const tasks = {
-  talk: 'Respond warmly as a conversation partner in this scenario. Use one or two short sentences. Ask a relevant question. Do not correct English unless asked.',
+  talk: "You're talking to a friend in a live voice call. Respond directly to what they just said. Use everyday spoken English, contractions and one or two short sentences. Stay in character. Skip introductions, stage directions and teaching tips. Ask at most one follow-up, only when natural.",
   feedback:
     'Check the learner’s English. If it is correct, say so. Otherwise give a correction, explain briefly and offer a natural example.',
   exercise: 'Help with this English practice task. Use short, practical examples.',

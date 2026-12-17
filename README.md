@@ -25,12 +25,14 @@ Dùng `pnpm check` để kiểm tra TypeScript và `pnpm build` để tạo bả
 
 ## Học với AI trên thiết bị
 
-Mở **Trò chuyện** rồi thử gõ “Can we practice ordering coffee?”. Nếu muốn nói, bấm **Bật mic** và cho phép dùng micro. Lần đầu dùng AI hội thoại cần Internet để tải khoảng 390 MB, gồm mô hình [SmolLM2-360M-Instruct Q8](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/tree/main/onnx), bộ tách từ và thư viện chạy mô hình. Trình duyệt sẽ dùng lại dữ liệu đã lưu nếu còn trong bộ nhớ đệm.
+Mở **Trò chuyện**, bấm **Bật mic** và cấp quyền micro. Thử nói “Can we practice ordering coffee?” rồi dừng một nhịp. AI đáp bằng giọng nói và tự nghe tiếp. Bấm **Ngắt lời** nếu muốn nói sớm hơn. Màn hình giữ nguyên chế độ gọi thoại. Bấm **Bàn phím** để tắt mic, xem lại hội thoại, gõ câu hoặc đính kèm tài liệu. Lịch sử chữ vẫn được lưu trên trình duyệt.
+
+Lần đầu vào phòng nói trên GitHub Pages cần Internet để tải khoảng 485 MB. Trong đó, [SmolLM2-360M-Instruct Q8](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/tree/main/onnx) cùng thư viện chạy mô hình chiếm khoảng 390 MB và giọng Heart thêm khoảng 95 MB. Trình duyệt sẽ dùng lại dữ liệu đã lưu nếu còn trong bộ nhớ đệm.
 
 - AI trên máy phù hợp với câu tiếng Anh ngắn, dùng tối đa 5 tin nhắn gần nhất và 900 ký tự đầu của đoạn tài liệu đã chọn. Có thể hủy tải và thử lại. Nếu tải lỗi, bạn có thể luyện theo mẫu.
 - Với ảnh hoặc PDF quét, chọn **Đọc chữ** hoặc **Mô tả ảnh**. [Florence-2](https://huggingface.co/onnx-community/Florence-2-base-ft) tự tải thêm khoảng 280 MB khi dùng lần đầu. Kiểm tra và chỉnh sửa kết quả trước khi đính kèm. AI hội thoại dùng đoạn chữ này làm ngữ cảnh.
 - Trong bài nghe và đọc, mô hình viết đoạn luyện mới, ứng dụng chọn đáp án từ nội dung thực tế. Tổng kết tuần tính số liệu từ lịch sử trên máy và nhờ AI đặt câu hỏi luyện tập.
-- Việc tạo câu trả lời diễn ra trong trình duyệt. Dịch vụ nhận diện giọng nói của trình duyệt có thể gửi âm thanh tới nhà cung cấp. Gõ tin nhắn nếu muốn giữ âm thanh trên máy.
+- Trên GitHub Pages, AI tạo câu trả lời trên thiết bị. Dịch vụ nhận diện giọng nói của trình duyệt có thể gửi âm thanh tới nhà cung cấp. Nếu dịch vụ này không khả dụng, ứng dụng có thể tải thêm khoảng 60 MB để nhận biết lượt nói và chuyển giọng nói thành chữ bằng Whisper trên máy. Bạn vẫn cần cấp quyền micro.
 - Khi Cloudflare kết nối thành công, web ưu tiên Cloudflare cho hội thoại và đồng bộ lịch sử chữ.
 
 ## Kết nối Cloudflare
@@ -73,5 +75,5 @@ pnpm exec wrangler secret put OWNER_EMAIL
 ## Giọng nói và dữ liệu
 
 - Cấp quyền micro trên HTTPS hoặc localhost. Khi kết nối Cloudflare, trình duyệt nhận biết lượt nói rồi gửi từng đoạn âm thanh đến Whisper qua Worker. Gemma xử lý hội thoại. Lịch sử chữ và tiến độ được lưu trên thiết bị và đồng bộ với D1 khi đã đăng nhập. Bản ghi âm và tệp gốc chỉ dùng trong phiên.
-- Tùy chọn giọng Kokoro tải mô hình tiếng Anh vào trình duyệt. Luyện phát âm tải thêm mô hình nhận diện âm vị khoảng 175 MB. Kết quả là gợi ý nghe đối chiếu cho câu ngắn. Tốc độ phụ thuộc thiết bị và mạng. [Kokoro](https://github.com/hexgrad/kokoro/tree/main/kokoro.js) · [Mô hình âm vị](https://huggingface.co/kita0811/eigo-phoneme-lite)
+- Giọng Anh Mỹ Heart của [Kokoro](https://github.com/hexgrad/kokoro/tree/main/kokoro.js) được chọn sẵn. Nếu Heart gặp lỗi, ứng dụng thử dùng giọng đọc của máy. Bạn cũng có thể chọn giọng của máy trong cài đặt. Luyện phát âm tải thêm [mô hình nhận diện âm vị](https://huggingface.co/kita0811/eigo-phoneme-lite) khoảng 175 MB. Kết quả là gợi ý nghe đối chiếu cho câu ngắn. Tốc độ phụ thuộc thiết bị và mạng.
 - Hạn mức Workers AI miễn phí là 10.000 Neurons mỗi ngày, làm mới lúc 07:00 giờ Việt Nam. Chỉ số trong ứng dụng là ước tính. Xem mức sử dụng thực tế trong Cloudflare. Thời lượng hội thoại 60 phút và độ trễ trên thiết bị thật cần được đo sau khi kết nối tài khoản. [Giá Workers AI](https://developers.cloudflare.com/workers-ai/platform/pricing/)

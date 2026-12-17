@@ -2,6 +2,18 @@ import type { AudioSample, ModelInput } from './model.worker'
 
 let worker: Worker | undefined
 let sequence = 0
+let voiceWarmup: Promise<void> | undefined
+
+// The first synthesis also fetches the speaker's voice file and initializes the phonemizer.
+// Discard the sample so playback always starts with the actual conversation.
+export function prepareVoice() {
+  return (voiceWarmup ??= infer({ text: 'Hi.', speed: 1 })
+    .then(() => {})
+    .catch((error) => {
+      voiceWarmup = undefined
+      throw error
+    }))
+}
 
 export function infer(input: { text: string; speed: number }): Promise<AudioSample>
 export function infer(input: { sample: Float32Array }): Promise<string>
@@ -20,7 +32,10 @@ export function infer(input: ModelInput) {
     function failed() {
       dispose()
       engine.terminate()
-      if (worker === engine) worker = undefined
+      if (worker === engine) {
+        worker = undefined
+        voiceWarmup = undefined
+      }
       reject(new Error('Chưa tải được mô hình giọng nói. Kiểm tra mạng và thử lại.'))
     }
     function received(event: MessageEvent) {
