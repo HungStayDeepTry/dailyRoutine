@@ -1,3 +1,4 @@
+import { localTranscriber } from './transcriber'
 import type { Playback } from './playback'
 
 export const micConstraints = {
@@ -13,6 +14,7 @@ interface Call {
   onClip: (file: Blob) => void
   onInterrupt: () => void
   onError: (message: string) => void
+  onUnavailable?: () => void
 }
 
 const listening = 'Đang lắng nghe'
@@ -32,7 +34,7 @@ async function transcribe(file: Blob, signal: AbortSignal): Promise<string> {
   return result.text.trim()
 }
 
-export async function listenWithVad(call: Call) {
+export async function listenWithVad(call: Call, onDevice = false) {
   const { player, signal } = call
   const context = player.unlock()
   const stream = await navigator.mediaDevices.getUserMedia(micConstraints)
@@ -40,8 +42,11 @@ export async function listenWithVad(call: Call) {
   if (signal.aborted) return release()
   signal.addEventListener('abort', release, { once: true })
   stream.getAudioTracks()[0].onended = () => call.onError('Micro đã ngắt kết nối.')
-  call.onStatus('Đang chuẩn bị micro')
-  const { MicVAD, utils } = await import('@ricky0123/vad-web')
+  call.onStatus(
+    onDevice ? 'Đang chuẩn bị nhận diện trên máy · Lần đầu khoảng 60 MB' : 'Đang chuẩn bị micro',
+  )
+  const local = onDevice ? localTranscriber(signal) : undefined
+  const [{ MicVAD, utils }] = await Promise.all([import('@ricky0123/vad-web'), local?.ready])
   if (signal.aborted) return
 
   const delay = { beginner: 1600, intermediate: 1100, advanced: 750 }
@@ -51,6 +56,8 @@ export async function listenWithVad(call: Call) {
   let speechFrames = 0
   let interrupted = false
   let enteredDuringPlayback = false
+  let ignoreTurn = false
+  let resumeAt = 0
   let transcription = Promise.resolve()
 
   const detector = await MicVAD.new({
@@ -72,10 +79,15 @@ export async function listenWithVad(call: Call) {
       interrupted = false
       speechFrames = 0
       enteredDuringPlayback = player.speaking
+      ignoreTurn = onDevice && (enteredDuringPlayback || performance.now() < resumeAt)
     },
     onFrameProcessed({ isSpeech }) {
+      if (onDevice && player.speaking) {
+        resumeAt = performance.now() + 220
+        if (inTurn) ignoreTurn = true
+      }
       // A V5 frame is 32 ms. Tolerate short acknowledgements over playback.
-      if (!inTurn || interrupted || signal.aborted || isSpeech < 0.65) return
+      if (!inTurn || ignoreTurn || interrupted || signal.aborted || isSpeech < 0.65) return
       if (++speechFrames < (enteredDuringPlayback ? 11 : 5)) return
       interrupted = true
       call.onInterrupt()
@@ -87,7 +99,7 @@ export async function listenWithVad(call: Call) {
     },
     onSpeechEnd(samples) {
       inTurn = false
-      if (signal.aborted) return
+      if (signal.aborted || ignoreTurn) return
       const overlap = enteredDuringPlayback
       const didInterrupt = interrupted
       // Trim only the trailing silence observed by VAD. 16 kHz mono.
@@ -100,10 +112,11 @@ export async function listenWithVad(call: Call) {
       transcription = transcription
         .then(async () => {
           const parts: string[] = []
-          const chunk = 110 * 16000
+          const chunk = (local ? 24 : 110) * 16000
           for (let offset = 0; offset < audio.length; offset += chunk) {
             if (signal.aborted) return
-            parts.push(await transcribe(toWav(audio.subarray(offset, offset + chunk)), signal))
+            const part = audio.subarray(offset, offset + chunk)
+            parts.push(local ? await local.transcribe(part) : await transcribe(toWav(part), signal))
           }
           if (signal.aborted) return
           const text = parts.join(' ').trim()
@@ -147,69 +160,117 @@ export function listenWithBrowser(call: Call) {
     webkitSpeechRecognition?: new () => Recognition
   }
   const Recognizer = browser.SpeechRecognition ?? browser.webkitSpeechRecognition
+  const { player, signal } = call
+  if (signal.aborted) return
   if (!Recognizer) {
+    if (call.onUnavailable) return call.onUnavailable()
     throw new Error('Trình duyệt chưa hỗ trợ nhận diện lời nói. Thử Chrome hoặc gửi tin nhắn.')
   }
-  const recognizer = new Recognizer()
-  const { player, signal } = call
-  recognizer.lang = 'en-US'
-  recognizer.continuous = false
-  recognizer.interimResults = true
-  let interrupted = false
-  let retry: number | undefined
-  let speechStarted = 0
-  let speechEnded = 0
-  recognizer.onspeechstart = () => {
-    speechStarted = performance.now()
-    speechEnded = 0
+
+  let current: Recognition | undefined
+  let resumeAt = 0
+  let quickEnds = 0
+  let timer: number
+
+  // A retired recognizer may still deliver late results, errors and an end event.
+  function pause(ms: number) {
+    resumeAt = performance.now() + ms
+    const previous = current
+    current = undefined
+    previous?.abort()
   }
-  recognizer.onspeechend = () => {
-    speechEnded = performance.now()
+
+  function stop() {
+    window.clearInterval(timer)
+    signal.removeEventListener('abort', stop)
+    pause(0)
   }
-  recognizer.onresult = ({ results }) => {
-    if (signal.aborted) return
-    const result = results[results.length - 1]
-    const text = result[0].transcript.trim()
-    if (!text || player.likelyEcho(text) || (player.speaking && filler.test(text))) return
-    if (!interrupted) {
-      interrupted = true
-      call.onInterrupt()
+
+  function failed(error: string) {
+    stop()
+    if (
+      call.onUnavailable &&
+      ['network', 'language-not-supported', 'service-not-allowed', 'premature-end', 'start'].includes(
+        error,
+      )
+    ) {
+      return call.onUnavailable()
     }
-    if (result.isFinal) {
+    const message =
+      error === 'not-allowed' || error === 'service-not-allowed'
+        ? 'Cho phép dùng micro và nhận diện lời nói trong trình duyệt.'
+        : error === 'audio-capture'
+          ? 'Không thể dùng micro. Kiểm tra thiết bị và các ứng dụng đang thu âm.'
+          : 'Micro đã tạm dừng. Kiểm tra kết nối rồi thử lại.'
+    call.onError(message)
+  }
+
+  function startWindow(mic: Recognition, started: number) {
+    current = mic
+    mic.lang = 'en-US'
+    mic.continuous = false
+    mic.interimResults = true
+    let speechStarted = 0
+    let speechEnded = 0
+    let interrupted = false
+    mic.onspeechstart = () => {
+      if (current !== mic || player.speaking) return
+      speechStarted = performance.now()
+      call.onStatus('Đang nghe bạn nói')
+    }
+    mic.onspeechend = () => {
+      if (current !== mic || player.speaking) return
+      speechEnded = performance.now()
+      call.onStatus('Đang nhận diện lời nói')
+    }
+    mic.onresult = ({ results }) => {
+      if (current !== mic || signal.aborted) return
+      if (player.speaking) return pause(240)
+      const result = results[results.length - 1]
+      const text = result?.[0]?.transcript.trim()
+      if (!text || player.likelyEcho(text)) return
+      if (!interrupted) {
+        interrupted = true
+        call.onInterrupt()
+      }
+      if (!result.isFinal) return
+      quickEnds = 0
+      pause(150)
       const seconds = speechStarted
         ? ((speechEnded || performance.now()) - speechStarted) / 1000
         : undefined
       call.onText(text, seconds)
     }
+    mic.onerror = ({ error }) => {
+      if (current !== mic || error === 'no-speech') return
+      if (error === 'aborted' && player.speaking) return pause(240)
+      failed(error)
+    }
+    mic.onend = () => {
+      if (current !== mic) return
+      current = undefined
+      const now = performance.now()
+      quickEnds = now - started < 800 ? quickEnds + 1 : 0
+      if (quickEnds >= 4) return failed('premature-end')
+      resumeAt = now + 150 * (quickEnds + 1)
+    }
+    mic.start()
+    if (current === mic) call.onStatus(listening)
   }
-  recognizer.onerror = ({ error }) => {
-    if (signal.aborted || error === 'no-speech') return
-    const message =
-      error === 'not-allowed' || error === 'service-not-allowed'
-        ? 'Cho phép dùng micro và nhận diện lời nói trong trình duyệt.'
-        : 'Trình duyệt chưa nhận được lời nói. Kiểm tra micro và kết nối rồi thử lại.'
-    call.onError(message)
-  }
-  recognizer.onend = () => {
+
+  // Stop capture during playback, then allow a short echo tail before the next turn.
+  const listen = () => {
     if (signal.aborted) return
-    interrupted = false
-    retry = window.setTimeout(() => {
-      if (signal.aborted) return
-      try {
-        recognizer.start()
-      } catch {
-        call.onError('Đã tạm dừng micro. Bấm lại để tiếp tục.')
-      }
-    }, 200)
+    if (player.speaking) return pause(240)
+    const now = performance.now()
+    if (current || now < resumeAt) return
+    try {
+      startWindow(new Recognizer(), now)
+    } catch (error) {
+      failed(error instanceof DOMException && error.name === 'NotAllowedError' ? 'not-allowed' : 'start')
+    }
   }
-  signal.addEventListener(
-    'abort',
-    () => {
-      window.clearTimeout(retry)
-      recognizer.abort()
-    },
-    { once: true },
-  )
-  recognizer.start()
-  call.onStatus(listening)
+  signal.addEventListener('abort', stop, { once: true })
+  timer = window.setInterval(listen, 100)
+  listen()
 }

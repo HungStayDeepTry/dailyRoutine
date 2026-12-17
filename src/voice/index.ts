@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listenWithBrowser, listenWithVad } from './listen'
-import { Playback } from './playback'
+import { Playback, type PlaybackState } from './playback'
+export { prepareVoice } from './models'
 import { recordClip } from './pronunciation'
 
 export { assessPronunciation } from './pronunciation'
@@ -9,7 +10,7 @@ interface VoiceOptions {
   online: boolean
   level: string
   speed: number
-  neural: boolean
+  voice?: 'heart' | 'device'
   onText: (text: string, seconds?: number) => void
   onInterrupt: () => void
 }
@@ -30,13 +31,13 @@ export function useVoice(options: VoiceOptions) {
   latest.current = options
 
   const [active, setActive] = useState(false)
-  const [speaking, setSpeaking] = useState(false)
+  const [playback, setPlayback] = useState<PlaybackState>('idle')
   const [recordingSample, setRecordingSample] = useState(false)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('Sẵn sàng')
   const [lastRecording, setLastRecording] = useState<string | null>(null)
   const recordingUrl = useRef<string | null>(null)
-  const [player] = useState(() => new Playback(setSpeaking, setError))
+  const [player] = useState(() => new Playback(setPlayback, setError))
   const session = useRef<AbortController | null>(null)
 
   const saveClip = useCallback((audio: Blob) => {
@@ -65,6 +66,10 @@ export function useVoice(options: VoiceOptions) {
     [player],
   )
 
+  const unlock = useCallback(() => {
+    if (typeof AudioContext !== 'undefined') player.unlock()
+  }, [player])
+
   const start = useCallback(async () => {
     if (session.current) return
     setError('')
@@ -82,6 +87,7 @@ export function useVoice(options: VoiceOptions) {
     try {
       if (!navigator.mediaDevices?.getUserMedia)
         throw new Error('Cần mở trang qua HTTPS hoặc localhost để dùng micro.')
+      unlock()
       const call = {
         signal,
         player,
@@ -96,11 +102,18 @@ export function useVoice(options: VoiceOptions) {
         },
       }
       if (latest.current.online) await listenWithVad(call)
-      else listenWithBrowser(call)
+      else
+        listenWithBrowser({
+          ...call,
+          onUnavailable() {
+            if (signal.aborted) return
+            void listenWithVad(call, true).catch((error) => onError(explain(error)))
+          },
+        })
     } catch (error) {
       onError(explain(error))
     }
-  }, [player, saveClip, stop])
+  }, [player, saveClip, stop, unlock])
 
   const recordSample = useCallback(async () => {
     stop()
@@ -128,21 +141,28 @@ export function useVoice(options: VoiceOptions) {
 
   const speak = useCallback(
     (text: string) => {
-      const { speed, neural } = latest.current
-      if (neural) player.unlock()
-      player.speak(text, speed, neural)
+      const { speed, voice } = latest.current
+      if (voice !== 'device') unlock()
+      player.speak(text, speed, voice !== 'device')
     },
-    [player],
+    [player, unlock],
   )
 
   const cancel = useCallback(() => player.cancel(), [player])
   return {
     active,
-    speaking,
+    speaking: playback !== 'idle',
+    playing: playback === 'playing',
     recordingSample,
     error,
     lastRecording,
-    status: speaking ? 'Đang đọc' : status,
+    status:
+      playback === 'playing'
+        ? 'Đang nói'
+        : playback === 'preparing'
+          ? 'Đang chuẩn bị giọng nói'
+          : status,
+    unlock,
     start,
     stop,
     speak,
