@@ -1,6 +1,14 @@
 # Daily English
 
+[Mở Daily English trên GitHub Pages](https://hungstaydeeptry.github.io/dailyRoutine/)
+
 Ứng dụng luyện tiếng Anh cá nhân trên máy tính và điện thoại. Chọn trình độ, quỹ thời gian và chủ đề. Mỗi ngày có một lượt ôn cùng bốn phần nghe, nói, đọc, viết. Khi trò chuyện, hãy nói hoặc gõ “Correct my last sentence” nếu muốn AI sửa câu.
+
+## GitHub Pages
+
+Bản công khai chạy AI trên thiết bị. Bật tính năng này trong **Cài đặt học tập**. Tiến độ trên từng trình duyệt được lưu riêng, kể cả khi chuyển từ localhost sang GitHub Pages. Đồng bộ dữ liệu và phân tích ảnh cần bản có máy chủ Cloudflare.
+
+Mỗi lần cập nhật nhánh `main`, GitHub Actions chạy kiểm tra TypeScript và xuất bản thư mục `dist`. Để tạo bản tương ứng trên máy sau khi cài các gói, chạy `pnpm exec vite build --mode pages --base /dailyRoutine/`.
 
 ## Chạy trên máy
 
