@@ -62,42 +62,59 @@ function validEntry(key: string, entry: unknown) {
   return typeof value === 'string' || typeof value === 'number'
 }
 
-function decodeNotebook(raw: unknown): Notebook {
+function decodeNotebook(raw: unknown, strict = false): Notebook {
   if (!isObject(raw)) throw new Error('Invalid notebook')
   const records = Object.entries(raw).filter(
     ([key, entry]) => !Object.hasOwn(Object.prototype, key) && validEntry(key, entry),
   )
-  if (records.length !== Object.keys(raw).length)
+  if (records.length !== Object.keys(raw).length) {
+    if (strict) throw new Error('Invalid notebook entries')
     notice = 'Đã bỏ qua một số mục bị hỏng trong lịch sử học.'
+  }
   return Object.fromEntries(records) as Notebook
 }
 
 export const onPages = import.meta.env.MODE === 'pages'
-const storageKey = onPages ? import.meta.env.BASE_URL + 'daily-english.v1' : 'daily-english.v1'
-let notebook: Notebook = {}
+const guestKey = onPages ? import.meta.env.BASE_URL + 'daily-english.v1' : 'daily-english.v1'
+let storageKey = guestKey
 let notice = ''
-try {
-  notebook = decodeNotebook(JSON.parse(localStorage.getItem(storageKey) || '{}'))
-} catch {
-  notice = 'Chưa đọc được dữ liệu trên máy. Kiểm tra quyền lưu trữ của trình duyệt.'
+function readCached(key: string): Notebook {
+  try {
+    return decodeNotebook(JSON.parse(localStorage.getItem(key) || '{}'))
+  } catch {
+    notice = 'Chưa đọc được dữ liệu trên máy. Kiểm tra quyền lưu trữ của trình duyệt.'
+    return {}
+  }
 }
+let notebook: Notebook = onPages ? {} : readCached(storageKey)
+type Account = { id: string; name: string; email: string }
+type SyncState = 'idle' | 'syncing' | 'synced' | 'error'
+let account: Account | null = null
+let syncState: SyncState = 'idle'
+let guestKeys: string[] | undefined
+let signedOut = false
+let lastSync = 0
 type Status = { ready: boolean; sync: boolean; used: number; limit: number }
 let status: Status = { ready: false, sync: false, used: 0, limit: 10000 }
 let local = idle
-let snapshot = { db: notebook, status, notice, local }
+function currentSnapshot() {
+  const hasGuestData = guestKeys?.some((key) => !Object.hasOwn(notebook, key)) ?? false
+  return { db: notebook, status, notice, local, account, syncState, hasGuestData }
+}
+let snapshot = currentSnapshot()
 const listeners = new Set<() => void>()
-let syncing = false
+let syncing: Promise<boolean> | undefined
 let pending = false
 let timer: number
 function publish(save = false) {
-  if (save) {
+  if (save && !signedOut) {
     try {
       localStorage.setItem(storageKey, JSON.stringify(notebook))
     } catch {
       notice = 'Máy thiếu dung lượng. Hãy xóa bớt lịch sử trò chuyện.'
     }
   }
-  snapshot = { db: notebook, status, notice, local }
+  snapshot = currentSnapshot()
   listeners.forEach((f) => f())
 }
 function updateLocal(state: LocalState) {
@@ -116,21 +133,26 @@ export function useBook() {
   return useSyncExternalStore(subscribe, () => snapshot)
 }
 export const getBook = () => notebook
+function scheduleSync() {
+  window.clearTimeout(timer)
+  if (status.sync) timer = window.setTimeout(synchronize, 1000)
+}
 export function put(changes: Record<string, RecordValue>) {
+  if (signedOut) return
   const next = { ...notebook }
   for (const [key, value] of Object.entries(changes))
     next[key] = { value, at: Math.max(Date.now(), (next[key]?.at || 0) + 1) }
   notebook = next
+  if (account && !syncing) syncState = 'idle'
   publish(true)
-  window.clearTimeout(timer)
-  if (status.sync) timer = window.setTimeout(synchronize, 1000)
+  scheduleSync()
 }
 
 function merge(other: Notebook) {
   const merged = { ...notebook }
   let changed = false
   for (const [key, entry] of Object.entries(other)) {
-    if (entry?.at > (merged[key]?.at ?? 0)) {
+    if (!Object.hasOwn(merged, key) || entry.at > merged[key].at) {
       merged[key] = entry
       changed = true
     }
@@ -141,58 +163,177 @@ function merge(other: Notebook) {
   }
 }
 window.addEventListener('storage', (e) => {
+  if (signedOut) return
+  if (account && e.key === guestKey && guestKeys) {
+    guestKeys = Object.keys(guestRecords())
+    publish()
+    return
+  }
   if (e.key !== storageKey || !e.newValue) return
   try {
-    merge(decodeNotebook(JSON.parse(e.newValue)))
+    const other = decodeNotebook(JSON.parse(e.newValue))
+    if (account && hasNewer(other, notebook)) {
+      if (!syncing) syncState = 'idle'
+      if (document.hasFocus()) scheduleSync()
+    }
+    merge(other)
   } catch {
     notice = 'Dữ liệu từ thẻ khác bị hỏng. Đã giữ tiến độ hiện tại.'
     publish()
   }
 })
 
-// Changes to separate lessons, cards or conversations merge independently. A deletion is a timestamped tombstone.
-export async function synchronize() {
-  if (!status.sync) return
-  if (syncing) {
-    pending = true
-    return
+// Resolve identity once before React mounts. Changing users reloads the page so
+// late callbacks from a lesson or conversation can never write to another user.
+export async function initializeAccount() {
+  if (!onPages) return
+  try {
+    const google = await import('./google')
+    account = await google.restoreUser()
+  } catch {
+    notice = 'Chưa kiểm tra được đăng nhập Google. Anh đang học ở chế độ khách.'
   }
-  syncing = true
+  if (account) {
+    storageKey = guestKey + ':google:' + account.id
+    status = { ...status, sync: true }
+  }
+  notebook = readCached(storageKey)
+  publish()
+  if (!account) return
+  window.addEventListener('online', synchronize)
+  window.addEventListener('focus', () => {
+    if (!syncing && Date.now() - lastSync > 30_000) void synchronize()
+  })
+  void synchronize()
+}
+
+function guestRecords(): Notebook {
+  return Object.fromEntries(
+    Object.entries(readCached(guestKey)).filter(([, entry]) => entry.value !== null),
+  )
+}
+
+export async function importGuest(): Promise<boolean> {
+  if (!account || signedOut) return false
+  const guest = guestRecords()
+  if (!Object.keys(guest).length) return false
+  return queueSync(guest)
+}
+
+export async function flushAccount(): Promise<boolean> {
+  if (!account) return true
+  window.clearTimeout(timer)
+  while (syncing) await syncing
+  if (syncState !== 'synced') await synchronize()
+  return syncState === 'synced'
+}
+
+export function clearSyncedCache() {
+  if (!account) return
+  signedOut = true
+  window.clearTimeout(timer)
+  if (syncState !== 'synced') return
+  try {
+    // Another tab may have written an unsynced edit just before sign-out.
+    if (localStorage.getItem(storageKey) === JSON.stringify(notebook))
+      localStorage.removeItem(storageKey)
+  } catch {
+    // A browser blocking local storage must not prevent sign-out.
+  }
+}
+
+async function readRemote(): Promise<{ state: unknown; version: number }> {
+  if (onPages) {
+    if (!account || signedOut) throw Error()
+    return (await import('./google')).readBook(account.id)
+  }
+  const r = await fetch('/api/state', { cache: 'no-store', signal: AbortSignal.timeout(15000) })
+  if (!r.ok) throw Error()
+  return r.json()
+}
+
+async function writeRemote(state: Notebook, version: number) {
+  if (onPages) {
+    if (!account || signedOut) throw Error()
+    return (await import('./google')).writeBook(account.id, state, version)
+  }
+  const saved = await fetch('/api/state', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ state, version }),
+    signal: AbortSignal.timeout(15000),
+  })
+  return saved.status
+}
+
+function hasNewer(source: Notebook, target: Notebook) {
+  return Object.entries(source).some(
+    ([key, entry]) => !Object.hasOwn(target, key) || entry.at > target[key].at,
+  )
+}
+
+// Changes to separate lessons, cards or conversations merge independently. A deletion is a timestamped tombstone.
+async function syncBook(guest?: Notebook): Promise<boolean> {
+  if (account) {
+    syncState = 'syncing'
+    lastSync = Date.now()
+    publish()
+  }
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       pending = false
-      const r = await fetch('/api/state', { cache: 'no-store', signal: AbortSignal.timeout(15000) })
-      if (!r.ok) throw Error()
-      const { state, version } = await r.json()
-      merge(decodeNotebook(state ?? {}))
-      const dirty = Object.entries(notebook).some(([key, entry]) => entry.at > (state?.[key]?.at || 0))
-      if (dirty) {
-        const saved = await fetch('/api/state', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ state: notebook, version }),
-          signal: AbortSignal.timeout(15000),
-        })
-        if (saved.status === 409) continue
-        if (saved.status === 413) {
+      const { state, version } = await readRemote()
+      const remote = decodeNotebook(state ?? {}, !!account)
+      merge(remote)
+      // A retry must reconsider every guest key against the latest remote
+      // data, including tombstones. Only persist the import after success.
+      const outgoing = guest ? { ...guest, ...notebook } : notebook
+      if (hasNewer(outgoing, remote)) {
+        const code = await writeRemote(outgoing, version)
+        if (code === 409) continue
+        if (code === 413) {
+          syncState = 'error'
           notice = 'Dữ liệu quá lớn để đồng bộ. Hãy xóa bớt lịch sử trò chuyện rồi thử lại.'
           publish()
-          return
+          return false
         }
-        if (!saved.ok) throw Error()
+        if (code < 200 || code >= 300) throw Error()
       }
       notice = ''
-      publish()
-      return
+      if (guest) notebook = { ...guest, ...notebook }
+      if (account) {
+        guestKeys ??= Object.keys(guestRecords())
+        syncState = hasNewer(notebook, outgoing) ? 'idle' : 'synced'
+      }
+      publish(!!guest)
+      return true
     }
     throw Error()
   } catch {
-    notice = 'Đồng bộ tạm dừng. Dữ liệu được giữ trên máy, sẽ thử lại khi có kết nối.'
+    syncState = 'error'
+    notice = guest
+      ? 'Chưa nhập được tiến độ. Dữ liệu khách vẫn còn trên máy. Anh có thể thử lại.'
+      : 'Đồng bộ tạm dừng. Dữ liệu được giữ trên máy, sẽ thử lại khi có kết nối.'
     publish()
-  } finally {
-    syncing = false
-    if (pending) void synchronize()
+    return false
   }
+}
+
+function queueSync(guest?: Notebook): Promise<boolean> {
+  if (!status.sync || signedOut) return Promise.resolve(false)
+  if (syncing) {
+    if (guest) return syncing.then(() => queueSync(guest))
+    pending = true
+    return syncing
+  }
+  syncing = syncBook(guest).finally(() => {
+    syncing = undefined
+    if (pending) void synchronize()
+  })
+  return syncing
+}
+export async function synchronize() {
+  await queueSync()
 }
 async function refreshStatus() {
   if (onPages) return false
@@ -210,7 +351,7 @@ async function refreshStatus() {
   }
 }
 export async function checkStatus() {
-  if (await refreshStatus()) await synchronize()
+  if (account || (await refreshStatus())) await synchronize()
 }
 const firstStatus = onPages ? undefined : refreshStatus()
 if (firstStatus) {
