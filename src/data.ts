@@ -38,7 +38,7 @@ export type Profile = {
   defaults: Record<Phase, Intensity>
   level: Level
   speed: number
-  neural: boolean
+  voice?: 'heart' | 'device'
 }
 export type Plan = { topicId: string; phase: Phase; intensity: Intensity; level: Level }
 export type Result = {
@@ -73,7 +73,7 @@ export const initial: Profile = {
   defaults: { work: 1, break: 1 },
   level: 'Intermediate',
   speed: 1,
-  neural: false,
+  voice: 'heart',
 }
 
 export function list<T>(db: Notebook, group: string) {

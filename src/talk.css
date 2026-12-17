@@ -11,6 +11,7 @@
 .talk-top {
   padding: 20px;
   flex-shrink: 0;
+  overflow: hidden;
 }
 .talk-top .orb {
   width: clamp(70px, 13vh, 118px);
@@ -39,6 +40,155 @@
 }
 .talk-controls {
   margin-top: 16px;
+}
+.talk-top .call-links {
+  margin-top: 15px;
+  display: flex;
+  justify-content: center;
+  gap: 24px;
+}
+.call-links .text-link {
+  min-height: 34px;
+  gap: 7px;
+}
+.call-stage {
+  min-width: 0;
+  width: 100%;
+}
+.call-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.call-status span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #188862;
+  box-shadow: 0 0 0 4px #18886218;
+}
+.call-actions {
+  margin: 21px 0 6px;
+  min-height: 40px;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+}
+.call-actions .pill {
+  font-size: 13px;
+  min-height: 38px;
+  padding: 8px 17px;
+  border-color: #bcd6c8;
+  background: #ffffffa1;
+}
+.call-updates:empty {
+  display: none;
+}
+.call-updates:not(:empty) {
+  display: grid;
+  gap: 7px;
+  padding: 10px 16px;
+  text-align: center;
+  font-size: 13px;
+}
+.call-updates small {
+  color: #476756;
+}
+.voice-only {
+  min-height: 550px;
+  height: auto;
+  background: #e7f3eb;
+}
+.voice-only .talk-top {
+  padding: 26px 30px 25px;
+  flex: 1;
+  min-height: min(740px, calc(100dvh - 154px));
+  justify-content: space-between;
+  background:
+    radial-gradient(ellipse at 13% 9%, #e6f4cf, transparent 57%),
+    radial-gradient(ellipse at 90% 53%, #ccebe2, transparent 70%), #eef7f0;
+}
+.voice-only .talk-top:after {
+  top: 36%;
+  height: auto;
+  width: min(880px, 142%);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  mask-image: radial-gradient(circle, #0009 24%, transparent 69%);
+  opacity: 0.85;
+}
+.voice-only .talk-header {
+  position: static;
+  width: 100%;
+  z-index: 1;
+}
+.voice-only .talk-header .icon {
+  border-radius: 50%;
+  background: #ffffffad;
+}
+.voice-only .call-stage {
+  padding: clamp(25px, 5dvh, 56px) 0 18px;
+  margin: auto 0;
+}
+.voice-only .orb {
+  width: clamp(132px, min(34vw, 24dvh), 208px);
+  margin: 0 auto clamp(28px, 4dvh, 46px);
+  box-shadow:
+    0 18px 40px -13px #12685063,
+    0 0 0 12px #ffffff45,
+    0 0 0 13px #ffffffa1,
+    inset 0 -12px 30px #06544c42,
+    inset 8px 11px 25px #fcffdbad;
+}
+.voice-only .orb svg {
+  width: 36%;
+  height: auto;
+}
+.responding .orb.live {
+  animation-duration: 0.9s;
+}
+.voice-only h2 {
+  font-size: clamp(22px, 3vw, 30px);
+  letter-spacing: -0.035em;
+}
+.voice-only .call-status {
+  margin-top: 7px;
+  font-size: 15px;
+  color: #386a56;
+  min-height: 24px;
+}
+.voice-only .talk-controls {
+  gap: 18px;
+  margin-top: 10px;
+}
+.voice-only .talk-controls .round {
+  width: 53px;
+  height: 53px;
+  box-shadow: 0 4px 10px #345f4610;
+}
+.voice-only .talk-controls .round.hangup {
+  color: white;
+  background: #c84e48;
+}
+.voice-only .mic-control {
+  min-height: 60px;
+  padding: 14px 31px;
+  font-size: 16px;
+  border-radius: 32px;
+  box-shadow: 0 7px 15px #18583d26;
+}
+.mic-control.listening {
+  background: #103f32;
+}
+.talk-top .warning {
+  margin-top: 12px;
+}
+.with-text .talk-top {
+  padding-bottom: 8px;
+}
+.with-text .call-links {
+  margin-top: 6px;
 }
 .round {
   border-radius: 50%;
@@ -224,6 +374,13 @@
     height: calc(100dvh - 175px - env(safe-area-inset-bottom));
     min-height: 580px;
   }
+  .voice-only {
+    height: auto;
+    min-height: 0;
+  }
+  .voice-only .talk-top {
+    min-height: calc(100dvh - 166px - env(safe-area-inset-bottom));
+  }
 }
 @media (max-width: 620px) {
   .page-1 {
@@ -289,5 +446,38 @@
   }
   .model-note {
     padding: 5px;
+  }
+  .voice-only {
+    height: auto;
+    min-height: 0;
+  }
+  .voice-only .talk-top {
+    padding: 14px 16px;
+    min-height: calc(100dvh - 138px - env(safe-area-inset-bottom));
+  }
+  .voice-only .talk-controls {
+    gap: 13px;
+  }
+  .voice-only .mic-control {
+    padding: 13px 21px;
+    min-height: 55px;
+  }
+  .voice-only .call-stage {
+    padding: 29px 0 11px;
+  }
+  .voice-only .call-status {
+    font-size: 14px;
+  }
+  .voice-only .call-links {
+    margin-top: 8px;
+  }
+  .call-updates:not(:empty) {
+    padding: 6px 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .talk-shell .orb.live,
+  .talk-shell .orb.live div {
+    animation: none;
   }
 }

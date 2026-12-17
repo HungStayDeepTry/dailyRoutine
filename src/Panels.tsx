@@ -123,15 +123,16 @@ export function Settings({ profile, save }: { profile: Profile; save: (p: Profil
             value={p.speed}
             onChange={(e) => set({ ...p, speed: Number(e.target.value) })}
           />
-          <label className="row">
-            <span>
-              Dùng giọng Kokoro <small>Tải mô hình tiếng Anh về thiết bị ở lần đọc đầu.</small>
-            </span>
-            <input
-              type="checkbox"
-              checked={p.neural}
-              onChange={(e) => set({ ...p, neural: e.target.checked })}
-            />
+          <label>
+            Giọng tiếng Anh
+            <select
+              value={p.voice || 'heart'}
+              onChange={(e) => set({ ...p, voice: e.target.value === 'device' ? 'device' : 'heart' })}
+            >
+              <option value="heart">Heart · Anh Mỹ (Kokoro)</option>
+              <option value="device">Giọng có sẵn trên máy</option>
+            </select>
+            {p.voice !== 'device' && <small>Tải khoảng 95 MB khi dùng giọng Heart lần đầu.</small>}
           </label>
         </fieldset>
         <div className="soft">
