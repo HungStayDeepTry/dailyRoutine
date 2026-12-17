@@ -279,3 +279,95 @@
   background: #f2f5f2;
   color: #869589;
 }
+
+[data-theme='dark'] .lesson-content {
+  color: var(--ink);
+}
+[data-theme='dark'] .lesson-content button,
+[data-theme='dark'] .lesson-content summary,
+[data-theme='dark'] .lesson-meta,
+[data-theme='dark'] .lesson-result {
+  color: var(--green);
+}
+[data-theme='dark'] .lesson-content small,
+[data-theme='dark'] .lesson-phrase span {
+  color: var(--muted);
+}
+[data-theme='dark'] .lesson-content :is(button, textarea, summary):focus-visible {
+  outline-color: var(--accent);
+}
+[data-theme='dark'] :is(.lesson-card, .lesson-passage),
+[data-theme='dark'] .lesson-phrase button,
+[data-theme='dark'] .lesson-options span {
+  background: var(--faint);
+}
+[data-theme='dark'] .lesson-glossary {
+  border-color: var(--line);
+}
+[data-theme='dark'] .lesson-phrase button[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+[data-theme='dark'] .lesson-content .lesson-draft {
+  background: var(--input);
+  color: var(--ink);
+  border-color: var(--control-border);
+}
+[data-theme='dark'] .lesson-content .lesson-audio,
+[data-theme='dark'] .lesson-ratings button,
+[data-theme='dark'] .lesson-content button:not(:disabled):hover {
+  background: var(--rating-bg, var(--mist));
+}
+[data-theme='dark'] .lesson-content .lesson-primary {
+  background: var(--action);
+  color: var(--on-green);
+}
+[data-theme='dark'] .lesson-content .lesson-primary:enabled:hover {
+  background: var(--action-hover);
+}
+[data-theme='dark'] .lesson-content .lesson-primary:disabled,
+[data-theme='dark'] .lesson-tokens button:disabled,
+[data-theme='dark'] .lesson-options[aria-disabled='true'] button {
+  color: var(--muted);
+  background: var(--faint);
+}
+[data-theme='dark'] .lesson-options button,
+[data-theme='dark'] .lesson-tokens button {
+  border-color: var(--control-border);
+}
+[data-theme='dark'] .lesson-options button {
+  color: var(--ink);
+}
+[data-theme='dark'] .lesson-options button:enabled:hover {
+  border-color: var(--accent);
+}
+[data-theme='dark'] .lesson-options .lesson-correct {
+  color: #a0efc9;
+  background: var(--mist);
+  border-color: #53b591;
+  opacity: 1;
+}
+[data-theme='dark'] .lesson-options .lesson-wrong {
+  color: #ffb9a7;
+  background: #482c2d;
+  border-color: #b96b5a;
+  opacity: 1;
+}
+[data-theme='dark'] .lesson-ratings button:first-child,
+[data-theme='dark'] .lesson-coach [role='alert'] {
+  --rating-bg: #482c2d;
+  color: #ffb9a7;
+}
+[data-theme='dark'] .lesson-note {
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+}
+[data-theme='dark'] .lesson-ratings button:nth-child(2) {
+  --rating-bg: var(--warn-bg);
+  color: var(--warn-ink);
+}
+[data-theme='dark'] .lesson-ratings small {
+  color: inherit;
+}
+[data-theme='dark'] .lesson-ratings button:not(:disabled):hover {
+  border-color: currentColor;
+}
