@@ -6,9 +6,28 @@
 
 ## GitHub Pages
 
-Bản công khai tự khởi động AI trên thiết bị khi bạn mở **Trò chuyện**, vào bài nói hoặc dùng một tính năng AI trong bài học hay phần tổng kết. Bạn có thể gửi câu đầu tiên ngay trong lúc tải. Tiến độ trên từng trình duyệt được lưu riêng, kể cả khi chuyển từ localhost sang GitHub Pages. Đồng bộ giữa các máy cần bản có máy chủ Cloudflare.
+Bản công khai tự khởi động AI trên thiết bị khi bạn mở **Trò chuyện**, vào bài nói hoặc dùng một tính năng AI trong bài học hay phần tổng kết. Bạn có thể gửi câu đầu tiên ngay trong lúc tải. Bạn có thể học ở chế độ khách hoặc đăng nhập Google để đồng bộ giữa các máy.
 
 Mỗi lần cập nhật nhánh `main`, GitHub Actions chạy kiểm tra TypeScript và xuất bản thư mục `dist`. Để tạo bản tương ứng trên máy sau khi cài các gói, chạy `pnpm exec vite build --mode pages --base /dailyRoutine/`.
+
+## Đăng nhập Google và đồng bộ
+
+1. Chọn **Đăng nhập bằng Google** ở đầu trang hoặc trong **Cài đặt**, rồi chọn tài khoản Google trong cửa sổ bật lên. Dùng cùng tài khoản trên các thiết bị. Mở ảnh đại diện để xem email, trạng thái đồng bộ và nút **Đăng xuất**.
+2. Dữ liệu khách vẫn ở riêng trên trình duyệt đã dùng. Để sao chép sang tài khoản, mở **Cài đặt → Nhập dữ liệu khách từ máy này** và xác nhận đúng email. Nút này chỉ hiện khi còn mục có thể nhập. Ứng dụng giữ nguyên các mục đã có trong tài khoản, kể cả mục đã xóa.
+3. Khi đăng nhập, ứng dụng đồng bộ hồ sơ, tiến độ, sổ tay, bản nháp, ghi chú và hội thoại dạng chữ qua Cloud Firestore tại Singapore. Bản ghi âm và tệp đính kèm gốc không thuộc dữ liệu đồng bộ. Nếu mất kết nối, thay đổi được giữ trong bộ nhớ trình duyệt. Chờ **Đã đồng bộ** trước khi đổi máy. Nếu vẫn đăng xuất khi chưa đồng bộ, dữ liệu chờ gửi còn trên thiết bị.
+
+GitHub Pages dùng [Firebase Authentication với Google](https://firebase.google.com/docs/auth/web/google-signin). Các giá trị trong `src/google.ts` là [cấu hình SDK web công khai](https://firebase.google.com/docs/projects/api-keys). Mỗi người có một tài liệu `notebooks/{uid}`, tối đa 950.000 byte dữ liệu JSON. [Quy tắc Firestore](firestore.rules) yêu cầu UID khớp với phiên Google, cấm liệt kê hồ sơ và kiểm tra phiên bản mỗi lần ghi. Khi sửa quy tắc, xuất bản riêng trên Firebase. Quy trình GitHub Pages chỉ triển khai giao diện.
+
+Để dùng bản sao riêng, thay cấu hình web bằng dự án Firebase của bạn, bật nhà cung cấp Google, thêm tên miền vào **Authentication → Settings → Authorized domains** và xuất bản `firestore.rules` cho Firestore mặc định trước khi cho người dùng đăng nhập.
+
+### Chạy với tài khoản giả lập trên máy phát triển
+
+Dùng Firebase CLI và Java 21. Mở hai cửa sổ dòng lệnh trong thư mục dự án, chạy mỗi dòng dưới đây ở một cửa sổ. Chế độ này dùng dự án demo và chỉ khả dụng trên máy phát triển.
+
+```bash
+firebase emulators:start --only auth,firestore --project demo-daily-english
+VITE_FIREBASE_EMULATORS=1 pnpm exec vite --mode pages --base /dailyRoutine/
+```
 
 ## Chạy trên máy
 
