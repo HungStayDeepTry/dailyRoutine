@@ -376,7 +376,7 @@ export function App() {
           </div>
         </div>
       </header>
-      <main className={'wrap page page-' + tab}>
+      <main id="stage" className={'wrap page page-' + tab}>
         {notice && <p className="warning">{notice}</p>}
         {tab === 0 && (
           <>
