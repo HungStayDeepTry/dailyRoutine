@@ -55,8 +55,8 @@ export async function listenWithVad(call: Call) {
 
   const detector = await MicVAD.new({
     model: 'v5',
-    baseAssetPath: '/voice-assets/',
-    onnxWASMBasePath: '/voice-assets/',
+    baseAssetPath: import.meta.env.BASE_URL + 'voice-assets/',
+    onnxWASMBasePath: import.meta.env.BASE_URL + 'voice-assets/',
     ortConfig: (ort) => {
       ort.env.wasm.numThreads = 1
     },

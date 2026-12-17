@@ -3,7 +3,7 @@ import { KokoroTTS } from 'kokoro-js'
 
 env.allowLocalModels = false
 if (env.backends.onnx.wasm) {
-  env.backends.onnx.wasm.wasmPaths = self.location.origin + '/voice-assets/'
+  env.backends.onnx.wasm.wasmPaths = self.location.origin + import.meta.env.BASE_URL + 'voice-assets/'
   env.backends.onnx.wasm.numThreads = 1
 }
 
