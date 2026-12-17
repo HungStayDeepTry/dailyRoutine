@@ -6,7 +6,7 @@
 
 ## GitHub Pages
 
-Bản công khai chạy AI trên thiết bị. Bật tính năng này trong **Cài đặt học tập**. Tiến độ trên từng trình duyệt được lưu riêng, kể cả khi chuyển từ localhost sang GitHub Pages. Đồng bộ dữ liệu và phân tích ảnh cần bản có máy chủ Cloudflare.
+Bản công khai tự khởi động AI trên thiết bị khi bạn mở **Trò chuyện**, vào bài nói hoặc dùng một tính năng AI trong bài học hay phần tổng kết. Bạn có thể gửi câu đầu tiên ngay trong lúc tải. Tiến độ trên từng trình duyệt được lưu riêng, kể cả khi chuyển từ localhost sang GitHub Pages. Đồng bộ giữa các máy cần bản có máy chủ Cloudflare.
 
 Mỗi lần cập nhật nhánh `main`, GitHub Actions chạy kiểm tra TypeScript và xuất bản thư mục `dist`. Để tạo bản tương ứng trên máy sau khi cài các gói, chạy `pnpm exec vite build --mode pages --base /dailyRoutine/`.
 
@@ -23,13 +23,15 @@ Mở địa chỉ localhost do Vite in ra. Bản này dùng bài tập có sẵn
 
 Dùng `pnpm check` để kiểm tra TypeScript và `pnpm build` để tạo bản web trong `dist/`.
 
-## Bật AI trên thiết bị
+## Học với AI trên thiết bị
 
-Khi chưa kết nối Cloudflare, mở **Cài đặt học tập** và bật AI trên máy. Lần đầu cần Internet để tải khoảng 390 MB, gồm mô hình [SmolLM2-360M-Instruct Q8](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/tree/main/onnx), bộ tách từ và thư viện chạy mô hình. Chờ trạng thái sẵn sàng rồi vào phòng trò chuyện, thử gõ “Can we practice ordering coffee?”.
+Mở **Trò chuyện** rồi thử gõ “Can we practice ordering coffee?”. Nếu muốn nói, bấm **Bật mic** và cho phép dùng micro. Lần đầu dùng AI hội thoại cần Internet để tải khoảng 390 MB, gồm mô hình [SmolLM2-360M-Instruct Q8](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/tree/main/onnx), bộ tách từ và thư viện chạy mô hình. Trình duyệt sẽ dùng lại dữ liệu đã lưu nếu còn trong bộ nhớ đệm.
 
-- AI trên máy xử lý câu ngắn bằng tiếng Anh, dùng tối đa 5 tin nhắn gần nhất và đọc được 900 ký tự đầu của đoạn PDF. Gửi ảnh và luyện với ngữ cảnh dài cần Cloudflare.
+- AI trên máy phù hợp với câu tiếng Anh ngắn, dùng tối đa 5 tin nhắn gần nhất và 900 ký tự đầu của đoạn tài liệu đã chọn. Có thể hủy tải và thử lại. Nếu tải lỗi, bạn có thể luyện theo mẫu.
+- Với ảnh hoặc PDF quét, chọn **Đọc chữ** hoặc **Mô tả ảnh**. [Florence-2](https://huggingface.co/onnx-community/Florence-2-base-ft) tự tải thêm khoảng 280 MB khi dùng lần đầu. Kiểm tra và chỉnh sửa kết quả trước khi đính kèm. AI hội thoại dùng đoạn chữ này làm ngữ cảnh.
+- Trong bài nghe và đọc, mô hình viết đoạn luyện mới, ứng dụng chọn đáp án từ nội dung thực tế. Tổng kết tuần tính số liệu từ lịch sử trên máy và nhờ AI đặt câu hỏi luyện tập.
 - Việc tạo câu trả lời diễn ra trong trình duyệt. Dịch vụ nhận diện giọng nói của trình duyệt có thể gửi âm thanh tới nhà cung cấp. Gõ tin nhắn nếu muốn giữ âm thanh trên máy.
-- Bấm tắt để hủy tải hoặc giải phóng bộ nhớ. Sau khi tải lại trang, hãy bật lại để sử dụng mô hình đã lưu trong bộ nhớ đệm nếu còn. Khi Cloudflare kết nối thành công, web ưu tiên Cloudflare cho hội thoại và đồng bộ lịch sử chữ.
+- Khi Cloudflare kết nối thành công, web ưu tiên Cloudflare cho hội thoại và đồng bộ lịch sử chữ.
 
 ## Kết nối Cloudflare
 
