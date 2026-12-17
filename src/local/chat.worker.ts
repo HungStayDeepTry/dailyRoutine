@@ -25,7 +25,8 @@ const tasks = {
   exercise: 'Help with this English practice task. Use short, practical examples.',
   summary:
     'Summarize the learner’s conversation and useful next step in two sentences. Exclude sensitive details.',
-  report: 'Write a brief progress update and one suggestion based only on these study records.',
+  report:
+    'You are an English conversation tutor. Ask a practical question for the next practice session.',
 }
 
 function prompt(request: ChatRequest) {
@@ -46,6 +47,15 @@ function prompt(request: ChatRequest) {
       },
     ]
   }
+  if (mode === 'exercise' || mode === 'report') {
+    // Long exercises carry the question at the start and the learner's answer at the end.
+    const text = messages.at(-1)?.content ?? ''
+    const content = text.length > 3600 ? text.slice(0, 1000) + '\n…\n' + text.slice(-2600) : text
+    return [
+      { role: 'system', content: tasks[mode] + ' Level: ' + level + '. Topic: ' + topic.slice(0, 200) },
+      { role: 'user', content },
+    ]
+  }
   const system = [
     'You are an English practice partner. Speak only English. Use plain text.',
     tasks[mode],
@@ -55,7 +65,7 @@ function prompt(request: ChatRequest) {
     .filter(Boolean)
     .join('\n')
   const turns = messages.slice(-5).map(({ role, content }) => ({ role, content: content.slice(-450) }))
-  if (mode === 'summary' || mode === 'report') {
+  if (mode === 'summary') {
     return [
       { role: 'system', content: system },
       {
@@ -82,9 +92,9 @@ async function start() {
           Number.isFinite(percent) && percent >= 0 && percent <= 100
             ? percent + '%'
             : Math.floor(event.loaded / 1_000_000) + ' MB'
-        send({ type: 'progress', label: 'Đang tải SmolLM2 · ' + loaded })
+        send({ type: 'progress', label: 'Đang tải AI · ' + loaded })
       }
-      if (event.status === 'done') send({ type: 'progress', label: 'Đang khởi động SmolLM2…' })
+      if (event.status === 'done') send({ type: 'progress', label: 'Đang khởi động AI…' })
     },
   })
   // Only one WASM inference at a time. Queued turns can also be interrupted.
