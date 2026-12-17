@@ -21,6 +21,7 @@ type ReviewItem = Phrase & { days: number }
 type LessonResult = { note: string; score?: number; review?: ReviewItem[] }
 
 type LessonProps = {
+  localOnly?: boolean
   topic: Topic
   level: Level
   kind: 'listening' | 'reading' | 'writing' | 'review'
@@ -302,7 +303,44 @@ function readExercise(reply: string): Exercise | null {
   }
 }
 
-function Comprehension({ stage, kind, minutes, level, cancel, speak, ask, onDone }: ActivityProps) {
+// The small browser model writes a passage. Derive the key from its actual wording.
+async function phraseExercise(props: ActivityProps, previous: string): Promise<Exercise | null> {
+  const { topic, kind, stage, ask } = props
+  const phrases = shuffled(stage.phrases.map(({ en }) => en))
+  const cue = phrases.find((p) => !normalize(previous).includes(normalize(p))) || phrases[0]
+  const reply = await ask(
+    'Write two short sentences of natural English about ' +
+      topic.title +
+      '. Include the exact phrase "' +
+      cue +
+      '". Return only the sentences.',
+  )
+  const text = reply
+    .trim()
+    .replace(/^here (?:are|is) [^:]{1,140}:\s*/i, '')
+    .replace(/(^|\s)[12][.)]\s+/g, '$1')
+    .replace(/^["“]|["”]$/g, '')
+    .trim()
+  if (text.length < 18 || text.length > 1000 || normalize(previous) === normalize(text)) return null
+  const source = ' ' + normalize(text) + ' '
+  const occurs = (phrase: string) => source.includes(' ' + normalize(phrase) + ' ')
+  const answer =
+    phrases.find(occurs) ||
+    text.match(/\b[A-Za-z]+(?:['’][A-Za-z]+)?(?: +[A-Za-z]+(?:['’][A-Za-z]+)?){2,4}\b/)?.[0]
+  if (!answer || !occurs(answer)) return null
+  const levels = ['Beginner', 'Intermediate', 'Advanced'] as const
+  const alternatives = [
+    ...new Set(levels.flatMap((l) => material(topic.id, l).phrases.map((p) => p.en))),
+  ].filter((p) => !occurs(p))
+  const [a, b] = shuffled(alternatives)
+  if (!a || !b) return null
+  const question =
+    kind === 'listening' ? 'Which exact phrase did you hear?' : 'Which phrase appears in the passage?'
+  return { text, quiz: [question, answer, a, b] }
+}
+
+function Comprehension(props: ActivityProps) {
+  const { stage, kind, minutes, level, cancel, speak, ask, onDone } = props
   const listening = kind === 'listening'
   const [{ text, quiz }, setExercise] = useState<Exercise>({
     text: listening ? stage.audio : stage.passage,
@@ -324,7 +362,7 @@ function Comprehension({ stage, kind, minutes, level, cancel, speak, ask, onDone
     cancel()
     setGenerating(true)
     setError('')
-    try {
+    async function cloudExercise() {
       const length = Math.min(6, 2 + Math.floor(minutes / 5))
       const response = await ask(
         [
@@ -340,7 +378,10 @@ function Comprehension({ stage, kind, minutes, level, cancel, speak, ask, onDone
           'Change the details from the previous text: ' + text,
         ].join('\n'),
       )
-      const exercise = readExercise(response)
+      return readExercise(response)
+    }
+    try {
+      const exercise = props.localOnly ? await phraseExercise(props, text) : await cloudExercise()
       if (!exercise) throw new Error('AI chưa tạo được đề hợp lệ. Bạn có thể tiếp tục bài hiện tại.')
       setExercise(exercise)
       setStarted(!listening)
