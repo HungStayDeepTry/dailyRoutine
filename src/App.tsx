@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react'
 import { Lesson, topics } from './lessons'
+import { Review } from './lessons/Review'
 import {
   initial,
   dateKey,
@@ -44,6 +45,7 @@ import {
   cardsDue,
   list,
   type Entry,
+  type Card,
   type Intensity,
   type Kind,
   type Profile,
@@ -72,7 +74,7 @@ const icons = {
   writing: NotebookPen,
 }
 const subtitles = {
-  review: 'Nhớ lại các cụm từ',
+  review: 'Flashcard theo chủ đề',
   listening: 'Nghe và trả lời câu hỏi',
   speaking: 'Nhập vai cùng AI',
   reading: 'Đọc hiểu tình huống',
@@ -169,7 +171,9 @@ function memoryText(db: ReturnType<typeof getBook>) {
 
 export function App() {
   const { db, notice, status, local, account } = useBook()
-  const [day, setDay] = useState(dateKey())
+  const [clock, setClock] = useState(Date.now)
+  const day = dateKey(new Date(clock))
+  const due = cardsDue(db, day, clock)
   const [tab, setTab] = useState(0)
   const [modal, setModal] = useState<'profile' | 'intensity' | 'topics' | null>(null)
   const [activity, setActivity] = useState<Exclude<Kind, 'speaking'> | null>(null)
@@ -198,13 +202,21 @@ export function App() {
   const busy = Boolean(activity) || tab === 1
 
   useEffect(() => {
-    const update = () => {
-      if (!busy) setDay(dateKey())
+    if (busy) return
+    const update = () => setClock(Date.now())
+    const tomorrow = new Date(clock)
+    tomorrow.setHours(24, 0, 0, 0)
+    const nextChange = list<Card>(db, 'card').reduce(
+      (next, { dueAt }) => (dueAt && dueAt > clock ? Math.min(next, dueAt) : next),
+      tomorrow.getTime(),
+    )
+    const timer = window.setTimeout(update, Math.max(0, nextChange - Date.now()))
+    document.addEventListener('visibilitychange', update)
+    return () => {
+      document.removeEventListener('visibilitychange', update)
+      window.clearTimeout(timer)
     }
-    update()
-    const interval = window.setInterval(update, 15000)
-    return () => window.clearInterval(interval)
-  }, [busy])
+  }, [busy, clock, db])
   useEffect(() => {
     if (!toast) return
     const timer = window.setTimeout(() => setToast(''), 3250)
@@ -242,7 +254,7 @@ export function App() {
     go(1)
   }
   function start(kind: Kind) {
-    put({ ['plan/' + day]: plan })
+    if (kind !== 'review' || tab !== 3 || due.length) put({ ['plan/' + day]: plan })
     setModal(null)
     startClock()
     if (kind === 'speaking') openTalk({ topic: topic.title, mode: modes[1], routine: true })
@@ -266,11 +278,16 @@ export function App() {
         duration: seconds + (old?.duration ?? 0),
       },
     }
-    for (const card of result.review || [])
-      changes[cardKey(card.en)] = { en: card.en, vi: card.vi, due: dateKey(dayDate(day), card.days) }
+    for (const card of result.review || []) {
+      const key = cardKey(card.en)
+      // Bookmarking a phrase in another lesson must preserve its existing review schedule.
+      if (!db[key]?.value)
+        changes[key] = { en: card.en, vi: card.vi, due: dateKey(dayDate(day), card.days) }
+    }
     const complete = activities.every((a) => a.done || a.kind === kind)
     if (complete) changes['finished/' + day + '/' + topic.id] = 1
     put(changes)
+    if (kind === 'review') return
     setToast(complete ? 'Đã hoàn thành bài học hôm nay!' : 'Đã hoàn thành · ' + labels[kind])
     go(0)
   }
@@ -293,6 +310,14 @@ export function App() {
     })
     setModal(null)
   }
+  const askForExercise = (prompt: string) =>
+    askAI({
+      topic: topic.title,
+      level: plan.level,
+      messages: [{ role: 'user', content: prompt }],
+      memory,
+      mode: 'exercise',
+    })
   const now = dayDate(day)
   const hour = new Date().getHours()
   const greeting = hour < 11 ? 'sáng' : hour < 14 ? 'trưa' : hour < 18 ? 'chiều' : 'tối'
@@ -446,7 +471,13 @@ export function App() {
                           <span className={'tile ' + kind}>{done ? <Check /> : <Icon size={21} />}</span>
                           <span className="grow">
                             <b>{labels[kind]}</b>
-                            <small>{done ? 'Đã hoàn thành' : subtitles[kind]}</small>
+                            <small>
+                              {kind === 'review' && due.length
+                                ? 'Flashcard · ' + due.length + ' thẻ đến hạn'
+                                : done
+                                  ? 'Đã hoàn thành'
+                                  : subtitles[kind]}
+                            </small>
                           </span>
                           <span className="time">
                             <Clock3 size={14} />
@@ -495,6 +526,7 @@ export function App() {
             profile={profile}
             onUnsavedNotes={setUnsavedNotes}
             talk={openTalk}
+            due={due}
             review={() => start('review')}
             player={player}
           />
@@ -556,31 +588,37 @@ export function App() {
               <button onClick={releaseEngine}>Hủy tải</button>
             </div>
           )}
-          <Lesson
-            localOnly={!status.ready}
-            topic={topic}
-            level={plan.level}
-            kind={activity}
-            minutes={activities.find((a) => a.kind === activity)!.minutes}
-            speak={(text) => {
-              player.cancel()
-              player.speak(text)
-            }}
-            cancel={player.cancel}
-            ask={(prompt) =>
-              askAI({
-                topic: topic.title,
-                level: plan.level,
-                messages: [{ role: 'user', content: prompt }],
-                memory,
-                mode: 'exercise',
-              })
-            }
-            onDone={(r) => finish(activity, r)}
-            due={cardsDue(db, day)}
-            draft={String(db[key]?.value || '')}
-            onDraft={(text) => put({ [key]: text })}
-          />
+          {activity === 'review' ? (
+            <Review
+              db={db}
+              due={due}
+              topic={topic}
+              level={plan.level}
+              limit={tab === 3 ? undefined : activities.find((a) => a.kind === 'review')!.minutes * 2}
+              audio={player}
+              ask={askForExercise}
+              save={(card) => put({ [cardKey(card.en)]: card })}
+              complete={(note) => finish('review', { note })}
+              close={() => setActivity(null)}
+            />
+          ) : (
+            <Lesson
+              localOnly={!status.ready}
+              topic={topic}
+              level={plan.level}
+              kind={activity}
+              minutes={activities.find((a) => a.kind === activity)!.minutes}
+              speak={(text) => {
+                player.cancel()
+                player.speak(text)
+              }}
+              cancel={player.cancel}
+              ask={askForExercise}
+              onDone={(r) => finish(activity, r)}
+              draft={String(db[key]?.value || '')}
+              onDraft={(text) => put({ [key]: text })}
+            />
+          )}
           {player.error && <p className="warning">{player.error}</p>}
         </Modal>
       )}

@@ -47,7 +47,13 @@ function validEntry(key: string, entry: unknown) {
       isObject(value) &&
       typeof value.en === 'string' &&
       typeof value.vi === 'string' &&
-      typeof value.due === 'string'
+      typeof value.due === 'string' &&
+      (value.dueAt === undefined || Number.isSafeInteger(value.dueAt)) &&
+      (value.interval === undefined ||
+        (typeof value.interval === 'number' &&
+          Number.isInteger(value.interval) &&
+          value.interval >= 0 &&
+          value.interval <= 365))
     )
   }
   if (key.startsWith('done/')) {
