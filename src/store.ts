@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { kinds, levels, type Notebook, type RecordValue, type Message } from './data'
-import { askLocal, idle, toggleEngine } from './local'
+import { askLocal, idle, prepareEngine, type LocalState } from './local'
+export { releaseEngine } from './local'
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -99,12 +100,11 @@ function publish(save = false) {
   snapshot = { db: notebook, status, notice, local }
   listeners.forEach((f) => f())
 }
-export function toggleLocal() {
-  toggleEngine((state) => {
-    if (local.label === state.label && local.enabled === state.enabled) return
-    local = state
-    publish()
-  })
+function updateLocal(state: LocalState) {
+  if (local.label === state.label && local.loading === state.loading && local.ready === state.ready)
+    return
+  local = state
+  publish()
 }
 function subscribe(f: () => void) {
   listeners.add(f)
@@ -212,10 +212,19 @@ async function refreshStatus() {
 export async function checkStatus() {
   if (await refreshStatus()) await synchronize()
 }
-if (!onPages) {
+const firstStatus = onPages ? undefined : refreshStatus()
+if (firstStatus) {
   window.addEventListener('online', checkStatus)
   window.addEventListener('focus', checkStatus)
-  void checkStatus()
+  void firstStatus.then((connected) => {
+    if (connected) void synchronize()
+  })
+}
+
+// Keep the home screen light. Only opening a conversation or asking for help loads the model.
+export async function prepareAI() {
+  if (firstStatus) await firstStatus
+  if (!status.ready) await prepareEngine(updateLocal)
 }
 
 export type ChatRequest = {
@@ -229,10 +238,12 @@ export type ChatRequest = {
 }
 let quotaTimer: number
 export async function askAI(req: ChatRequest, signal?: AbortSignal, update?: (txt: string) => void) {
+  if (firstStatus) await firstStatus
+  signal?.throwIfAborted()
   if (!status.ready) {
-    if (local.ready) return askLocal(req, signal, update)
-    if (local.loading) throw Error(local.label)
-    throw Error('Vào Cài đặt để bật AI trên máy.')
+    // askLocal waits on this same load, allowing a single turn to be cancelled independently.
+    void prepareEngine(updateLocal).catch(() => {})
+    return askLocal(req, signal, update)
   }
   try {
     return await streamChat(req, signal, update)

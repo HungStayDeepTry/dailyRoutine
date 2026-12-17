@@ -38,7 +38,7 @@ import {
   type Profile,
 } from './data'
 import { material, topics, type Level, type Topic } from './lessons/curriculum'
-import { askAI, checkStatus, onPages, put, toggleLocal, useBook } from './store'
+import { askAI, checkStatus, onPages, put, releaseEngine, useBook } from './store'
 import type { TalkSetup } from './Talk'
 import type { useVoice } from './voice'
 
@@ -136,7 +136,7 @@ export function Settings({ profile, save }: { profile: Profile; save: (p: Profil
         </fieldset>
         <div className="soft">
           <div className="row">
-            <b>Kết nối AI</b>
+            <b>{status.ready ? 'Kết nối AI' : 'AI trên thiết bị'}</b>
             {!onPages && (
               <button type="button" className="icon" aria-label="Kiểm tra kết nối" onClick={checkStatus}>
                 <RefreshCcw size={16} />
@@ -150,16 +150,16 @@ export function Settings({ profile, save }: { profile: Profile; save: (p: Profil
                 ' / ' +
                 status.limit.toLocaleString('vi-VN') +
                 ' Neurons ước tính hôm nay.'
-              : onPages
-                ? 'AI chạy trên thiết bị của bạn. Tiến độ và lịch sử trò chuyện chỉ lưu trong trình duyệt này.'
-                : 'Đang dùng bài học trên máy. Xem mục Kết nối Cloudflare trong README của dự án để bật hội thoại AI và đồng bộ.'}
+              : local.label}
           </p>
           {!status.ready && (
             <>
-              <p>{local.label}</p>
-              <button type="button" className="pill" onClick={toggleLocal}>
-                {local.loading ? 'Hủy tải' : local.ready ? 'Tắt AI trên máy' : 'Bật AI trên máy'}
-              </button>
+              <p>Tiến độ và lịch sử trò chuyện được lưu trong trình duyệt này.</p>
+              {local.loading && (
+                <button type="button" className="pill" onClick={releaseEngine}>
+                  Hủy tải
+                </button>
+              )}
             </>
           )}
         </div>
@@ -298,7 +298,6 @@ export function Practice({
 
 function LearningStats({ day, profile }: { day: string; profile: Profile }) {
   const { db, status, local } = useBook()
-  const canReport = status.ready || local.ready
   const [span, setSpan] = useState(7)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -330,6 +329,56 @@ function LearningStats({ day, profile }: { day: string; profile: Profile }) {
     setPending(true)
     setError('')
     try {
+      // Keep measured progress separate from generated practice material.
+      if (!status.ready) {
+        const weakest = scored.reduce<Entry | undefined>(
+          (low, entry) => (!low || entry.score! < low.score! ? entry : low),
+          undefined,
+        )
+        const unit = weakest || entries[0]
+        const topic = unit
+          ? topicById(unit.topicId).title
+          : chats.find((c) => c.topic)?.topic || 'Daily life'
+        const focus =
+          weakest && weakest.score! < 100
+            ? 'Ôn lại bài ' +
+              labels[weakest.kind].toLowerCase() +
+              ' về “' +
+              topic +
+              '” (' +
+              weakest.score +
+              '%).'
+            : 'Luyện thêm một lượt nói về “' + topic + '”.'
+        const reply = await askAI({
+          level: profile.level,
+          mode: 'report',
+          topic,
+          memory: '',
+          messages: [
+            {
+              role: 'user',
+              content:
+                'Ask me one short question in English about ' + topic + '. Return only the question.',
+            },
+          ],
+        })
+        const question = reply.match(/[^.!?\n]{4,175}\?/)?.[0].trim()
+        const prompt = question || 'What would you say in this situation?'
+        put({
+          [reportKey]: [
+            '7 ngày qua · ' +
+              durationText(full) +
+              ' học tập · ' +
+              entries.length +
+              ' bài · ' +
+              user.length +
+              ' lượt trả lời.',
+            focus + ' Thử trả lời câu sau bằng hai câu tiếng Anh.',
+            prompt,
+          ].join('\n\n'),
+        })
+        return
+      }
       const prompt = JSON.stringify({
         results: entries.slice(0, 35).map((e) => [labels[e.kind], topicById(e.topicId).title, e.score]),
         sessions: chats.slice(0, 12).map((c) => c.summary || c.topic),
@@ -392,19 +441,15 @@ function LearningStats({ day, profile }: { day: string; profile: Profile }) {
           </p>
           <button
             className="text-link"
-            disabled={pending || !canReport || span !== 7 || (!entries.length && !user.length)}
+            disabled={pending || span !== 7 || (!entries.length && !user.length)}
             onClick={report}
           >
             <Sparkles size={16} />
-            {pending ? 'Đang tổng hợp…' : 'Tạo nhận xét với AI'}
+            {pending ? (local.loading ? local.label : 'Đang tổng hợp…') : 'Tạo nhận xét với AI'}
           </button>
-          {(!canReport || span !== 7 || (!entries.length && !user.length)) && (
+          {(span !== 7 || (!entries.length && !user.length)) && (
             <small>
-              {!canReport
-                ? 'Cần kết nối AI.'
-                : span !== 7
-                  ? 'Chọn 7 ngày qua để tổng kết.'
-                  : 'Hoàn thành bài đầu tiên để tổng kết.'}
+              {span !== 7 ? 'Chọn 7 ngày qua để tổng kết.' : 'Hoàn thành bài đầu tiên để tổng kết.'}
             </small>
           )}
           {error && <small>{error}</small>}

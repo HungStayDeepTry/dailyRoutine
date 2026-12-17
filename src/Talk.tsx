@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react'
 import { Modal, Orb } from './App'
-import { askAI, getBook, put, useBook } from './store'
+import { askAI, getBook, prepareAI, put, releaseEngine, useBook } from './store'
 import { topics, material } from './lessons/curriculum'
 import {
   modes,
@@ -89,7 +89,9 @@ function startConversation(setup: TalkSetup, day: string): Conversation {
 
 export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }: Props) {
   const { status, db, local } = useBook()
-  const canChat = status.ready || local.ready
+  const [practiceOnly, setPracticeOnly] = useState(false)
+  const [retryLast, setRetryLast] = useState(false)
+  const preparing = !status.ready && local.loading
   const [session, setSession] = useState(() => startConversation(initial, day))
   const [options, showOptions] = useState(false)
   const [speakOn, setSpeakOn] = useState(true)
@@ -129,21 +131,32 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   const hasAnswer = session.messages
     .slice(initialLength.current)
     .some((m) => m.role === 'user' && !m.feedback)
-  const support = 'Bài luyện theo mẫu · Bật AI trong Cài đặt để hội thoại tự do.'
   const key = 'chat/' + session.id
 
   const completed = useRef(false)
+  function warmUp() {
+    setPracticeOnly(false)
+    setWarning('')
+    // A failed warmup is shown by the shared status below. Sending a turn also retries it.
+    void prepareAI().catch(() => {})
+  }
   useEffect(() => {
+    warmUp()
     const id = window.setInterval(() => {
       if (started.current) setElapsed(Math.floor((Date.now() - started.current) / 1000))
     }, 1000)
-    return () => {
-      window.clearInterval(id)
-      controller.current?.abort()
+    function saveTime() {
       const chat = latest.current
       if (!completed.current && started.current && chat.messages.length > initialLength.current) {
         put({ ['time/' + chat.id]: Math.round((Date.now() - started.current) / 1000) })
       }
+    }
+    window.addEventListener('pagehide', saveTime)
+    return () => {
+      window.removeEventListener('pagehide', saveTime)
+      window.clearInterval(id)
+      controller.current?.abort()
+      saveTime()
     }
   }, [])
   useEffect(() => {
@@ -166,7 +179,13 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     setSession(chat)
     put({ ['chat/' + chat.id]: chat })
   }
-  async function submit(input: string, seconds?: number, requested = false, opening = false) {
+  async function submit(
+    input: string,
+    seconds?: number,
+    requested = false,
+    opening = false,
+    retry = false,
+  ) {
     const clean = input.trim()
     if (!clean || ending) return
     if (/check my pronunciation|sửa phát âm|kiểm tra phát âm/i.test(clean)) {
@@ -175,10 +194,15 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
       return
     }
     const feedback = requested || errors.test(clean)
-    if (!canChat && (feedback || file)) {
-      setWarning('Tính năng này cần kết nối AI. Mở Cài đặt để chọn mô hình.')
+    if (practiceOnly && (feedback || file)) {
+      setWarning('Hãy thử lại AI để sửa câu hoặc dùng tài liệu.')
       return
     }
+    if (!status.ready && (file || document)?.image) {
+      setWarning('Chọn Đọc chữ hoặc Mô tả ảnh trước khi gửi.')
+      return
+    }
+    setRetryLast(false)
     if (!started.current) started.current = Date.now()
     stopAnswer()
     const abort = new AbortController()
@@ -188,7 +212,8 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
       keepDocument(file)
       attach(null)
     }
-    const target = feedback ? feedbackTarget(latest.current.messages, clean) : undefined
+    const history = retry ? latest.current.messages.slice(0, -1) : latest.current.messages
+    const target = feedback ? feedbackTarget(history, clean) : undefined
     const message: Message = {
       role: 'user',
       content: clean,
@@ -198,14 +223,14 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     }
     if (seconds && ended.current && session.messages.length)
       message.reaction = Math.max(0, performance.now() - ended.current - seconds * 1000)
-    const all = [...latest.current.messages, message]
+    const all = retry ? latest.current.messages : [...history, message]
     const base: Conversation = {
       ...latest.current,
-      demo: !canChat,
+      demo: practiceOnly,
       messages: opening ? latest.current.messages : all,
     }
     if (!opening) save(base)
-    if (!seconds) setText('')
+    if (!seconds && !retry) setText('')
     setWarning('')
     setLoading(true)
     let spoken = 0
@@ -221,7 +246,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     }
     try {
       let answer: string
-      if (canChat) {
+      if (!practiceOnly) {
         const selection: Message[] = target
           ? [
               {
@@ -261,7 +286,10 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
         voice.speak(answer.slice(spoken))
       save({ ...base, messages: [...base.messages, { role: 'assistant', content: answer, feedback }] })
     } catch (error) {
-      if (!abort.signal.aborted) setWarning((error as Error).message)
+      if (!abort.signal.aborted) {
+        setWarning((error as Error).message)
+        setRetryLast(!opening)
+      }
     } finally {
       if (controller.current === abort) {
         setPartial('')
@@ -298,7 +326,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     if (startedChat && hasAnswer) {
       const summary = (chat.topic || chat.mode) + ' · ' + chat.messages.length + ' tin nhắn'
       if (!initial.routine) put({ ['time/' + chat.id]: elapsed })
-      if (canChat && !chat.demo) {
+      if ((status.ready || local.ready) && !chat.demo) {
         void askAI({
           messages: chat.messages.slice(-60),
           mode: 'summary',
@@ -328,6 +356,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     keepDocument(null)
     attach(null)
     setWarning('')
+    setRetryLast(false)
     showOptions(false)
     onReset()
   }
@@ -349,8 +378,16 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
           </button>
         </div>
         <Orb live={voice.active || voice.speaking} />
-        <h2>{session.topic || (canChat ? 'Trò chuyện với AI' : 'Luyện hội thoại')}</h2>
-        <p aria-live="polite">{loading && !voice.speaking ? 'Đang trả lời…' : voice.status}</p>
+        <h2>{session.topic || (practiceOnly ? 'Luyện theo mẫu' : 'Trò chuyện với AI')}</h2>
+        <p aria-live="polite">
+          {preparing && !voice.active
+            ? loading
+              ? 'Đã nhận yêu cầu'
+              : 'Anh có thể gửi câu đầu tiên ngay'
+            : loading && !preparing && !voice.speaking
+              ? 'Đang trả lời…'
+              : voice.status}
+        </p>
         <div className="talk-controls">
           <button
             className="round"
@@ -406,10 +443,27 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             )}
           </div>
         </div>
-        {!canChat && (
-          <button className="model-note" onClick={settings}>
-            {support}
-          </button>
+        {preparing && (
+          <div className="model-note">
+            <span>{local.label}</span>
+            <button onClick={releaseEngine}>Hủy tải</button>
+          </div>
+        )}
+        {!status.ready && (local.error || practiceOnly) && (
+          <div className="model-note warning">
+            <span>{practiceOnly ? 'Đang luyện theo mẫu' : local.error}</span>
+            <button onClick={warmUp}>Thử lại AI</button>
+            {!practiceOnly && (
+              <button
+                onClick={() => {
+                  setPracticeOnly(true)
+                  setWarning('')
+                }}
+              >
+                Luyện theo mẫu
+              </button>
+            )}
+          </div>
         )}
         {status.ready && status.used / status.limit >= 0.7 && (
           <small>
@@ -428,7 +482,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
                 }
               >
                 <Play size={15} />
-                {canChat ? 'Để AI mở lời' : 'Nghe câu gợi ý'}
+                {practiceOnly ? 'Nghe câu gợi ý' : 'Để AI mở lời'}
               </button>
               {isPractice && (
                 <button className="pill" onClick={() => openPractice(intro)}>
@@ -471,12 +525,24 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
           ))}
           {loading && (
             <div className="bubble assistant" aria-live="polite">
-              {partial || '…'}
+              {partial || (preparing ? 'AI sẽ trả lời khi tải xong.' : '…')}
             </div>
           )}
-          {warning && <p className="warning">{warning}</p>}
+          {warning && warning !== local.error && <p className="warning">{warning}</p>}
+          {retryLast && !loading && !file && (
+            <button
+              className="text-link"
+              onClick={() => {
+                const last = session.messages.at(-1)
+                if (last?.role === 'user')
+                  void submit(last.content, last.spoken, last.feedback, false, true)
+              }}
+            >
+              Thử lại câu vừa gửi
+            </button>
+          )}
         </div>
-        {hasAnswer && canChat && !loading && (
+        {hasAnswer && !practiceOnly && !loading && (
           <button
             className="correct text-link"
             onClick={() => submit('Please correct my last sentence.', undefined, true)}
@@ -508,7 +574,13 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             else void submit(text || (file ? 'Please read this aloud.' : ''))
           }}
         >
-          <Attachment value={file} onChange={attach} speak={listen} cancel={voice.cancel} />
+          <Attachment
+            localOnly={!status.ready}
+            value={file}
+            onChange={attach}
+            speak={listen}
+            cancel={voice.cancel}
+          />
           <textarea
             aria-label="Tin nhắn"
             maxLength={16000}

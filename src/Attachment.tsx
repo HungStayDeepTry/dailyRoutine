@@ -4,10 +4,12 @@ import { ChevronLeft, ChevronRight, Paperclip, Square, Volume2 } from 'lucide-re
 import type { PDFDocumentProxy, PDFDocumentLoadingTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { Modal } from './App'
+import type { VisionTask, VisionRequest, VisionReply } from './local/vision.worker'
 import './attachment.css'
 
 export type DocumentPart = { name: string; image?: string; context?: string }
 interface Props {
+  localOnly: boolean
   value: DocumentPart | null
   onChange: (data: DocumentPart | null) => void
   speak: (text: string) => void
@@ -45,6 +47,7 @@ async function imagePreview(file: File) {
 }
 
 function Preview({
+  localOnly,
   file,
   close,
   onChange,
@@ -58,6 +61,10 @@ function Preview({
   const [truncated, setTruncated] = useState(false)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
+  const [task, setTask] = useState<VisionTask | null>(null)
+  const [progress, setProgress] = useState('')
+  const [converted, setConverted] = useState(false)
+  const localImage = useRef(localOnly).current || localOnly
   const editor = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
@@ -133,9 +140,55 @@ function Preview({
     }
   }, [pdf, page])
 
+  // A new worker per analysis lets a page change or closing the preview free the model.
+  useEffect(() => {
+    if (!task || !image) return
+    let worker: Worker | undefined
+    let timeout: number
+    let disposed = false
+    const fail = (message = 'Chưa đọc được ảnh. Thử lại hoặc nhập chữ bên dưới.') => {
+      if (disposed) return
+      setError(message)
+      setConverted(true)
+      setTask(null)
+    }
+    function wait(label: string) {
+      setProgress(label)
+      window.clearTimeout(timeout)
+      timeout = window.setTimeout(
+        () => fail('Phân tích quá lâu. Thử lại hoặc nhập chữ bên dưới.'),
+        180_000,
+      )
+    }
+    setError('')
+    wait('Đang chuẩn bị mô hình ảnh…')
+    try {
+      worker = new Worker(new URL('./local/vision.worker.ts', import.meta.url), { type: 'module' })
+      worker.onerror = worker.onmessageerror = () => fail()
+      worker.onmessage = ({ data }: MessageEvent<VisionReply>) => {
+        if (disposed) return
+        if ('progress' in data) return wait(data.progress)
+        if ('error' in data) return fail(data.error)
+        setText(data.text)
+        setConverted(true)
+        setTask(null)
+      }
+      worker.postMessage({ image, task } satisfies VisionRequest)
+    } catch {
+      fail()
+    }
+    return () => {
+      disposed = true
+      worker?.terminate()
+      window.clearTimeout(timeout)
+    }
+  }, [image, task])
+
   function changePage(next: number) {
     if (!pdf || next === page || next < 1 || next > pdf.numPages || !Number.isInteger(next)) return
     cancel()
+    setTask(null)
+    setConverted(false)
     setImage('')
     setText('')
     setTruncated(false)
@@ -154,7 +207,10 @@ function Preview({
 
   function attach() {
     const name = pdf ? file.name + ' · Trang ' + page : file.name
-    onChange(image ? { name, image } : { name, context: excerpt() })
+    const context = excerpt()
+    if (image && !localImage) onChange({ name, image })
+    else if (context) onChange({ name, context: localImage ? context.slice(0, 900) : context })
+    else return
     close()
   }
 
@@ -213,12 +269,36 @@ function Preview({
             {error}
           </p>
         )}
-        {image && <img className="attach-image" src={image} alt="Ảnh sẽ gửi kèm" />}
-        {!busy && !image && !error && (
+        {image && <img className="attach-image" src={image} alt="Ảnh xem trước" />}
+        {image && localImage && (
+          <>
+            <p className="muted">Ảnh được xử lý trên máy. Lần đầu tải khoảng 280 MB.</p>
+            <div className="attach-actions">
+              {task ? (
+                <>
+                  <span role="status">{progress}</span>
+                  <button className="text-link" type="button" onClick={() => setTask(null)}>
+                    Hủy
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button className="pill" type="button" onClick={() => setTask('<OCR>')}>
+                    Đọc chữ
+                  </button>
+                  <button className="pill" type="button" onClick={() => setTask('<CAPTION>')}>
+                    Mô tả ảnh
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        )}
+        {!busy && !task && ((!image && !error) || converted) && (
           <>
             <p className="muted">
-              {truncated && 'Hiển thị 10.000 ký tự đầu. '}Chỉnh sửa hoặc bôi đen đoạn cần nghe và đính
-              kèm.
+              {truncated && 'Hiển thị 10.000 ký tự đầu. '}Kiểm tra, chỉnh sửa hoặc bôi đen đoạn cần dùng.
+              {localImage && ' AI nhận tối đa 900 ký tự đầu của đoạn đã chọn.'}
             </p>
             <textarea
               ref={editor}
@@ -230,7 +310,7 @@ function Preview({
           </>
         )}
         <div className="attach-actions">
-          {text && (
+          {text && !task && (
             <>
               <button
                 className="text-link"
@@ -250,7 +330,7 @@ function Preview({
           <button
             type="button"
             className="primary"
-            disabled={busy || (!image && !text.trim())}
+            disabled={busy || !!task || ((!image || localImage) && !text.trim())}
             onClick={attach}
           >
             Đính kèm
@@ -261,7 +341,7 @@ function Preview({
   )
 }
 
-export function Attachment({ value, onChange, speak, cancel }: Props) {
+export function Attachment({ localOnly, value, onChange, speak, cancel }: Props) {
   const picker = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const label = value ? 'Chọn tệp thay thế' : 'Đính kèm ảnh hoặc PDF'
@@ -290,6 +370,7 @@ export function Attachment({ value, onChange, speak, cancel }: Props) {
       {file &&
         createPortal(
           <Preview
+            localOnly={localOnly}
             file={file}
             close={() => {
               cancel()
