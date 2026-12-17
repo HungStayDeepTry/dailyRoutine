@@ -3,9 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#f8f9f5" />
+    <meta name="theme-color" content="#f7f8f4" />
     <title>Daily English · Học tiếng Anh mỗi ngày</title>
-    <link rel="preload" href="/cafe.webp" as="image" />
+    <script>
+      // Choose the palette and preload only its cover before React or account restoration.
+      ;(() => {
+        let theme
+        try {
+          theme = localStorage.getItem('daily-english.theme')
+        } catch {}
+        if (theme !== 'light' && theme !== 'dark')
+          theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        document.documentElement.dataset.theme = theme
+        if (theme === 'dark') document.querySelector('meta[name="theme-color"]').content = '#0b1418'
+        const cover = document.createElement('link')
+        cover.rel = 'preload'
+        cover.as = 'image'
+        cover.href = '%BASE_URL%' + (theme === 'dark' ? 'cafe-night.webp' : 'cafe.webp')
+        document.head.append(cover)
+      })()
+    </script>
+    <style>
+      html { background: #f7f8f4 }
+      html[data-theme="dark"] { color-scheme: dark; background: #0b1418 }
+    </style>
   </head>
   <body>
     <div id="root"></div>

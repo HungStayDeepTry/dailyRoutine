@@ -10,6 +10,10 @@ Bản công khai tự khởi động AI trên thiết bị khi bạn mở **Trò
 
 Mỗi lần cập nhật nhánh `main`, GitHub Actions chạy kiểm tra TypeScript và xuất bản thư mục `dist`. Để tạo bản tương ứng trên máy sau khi cài các gói, chạy `pnpm exec vite build --mode pages --base /dailyRoutine/`.
 
+## Giao diện sáng và tối
+
+Lần đầu mở trang, giao diện theo cài đặt sáng hoặc tối của thiết bị. Bấm biểu tượng mặt trăng hoặc mặt trời cạnh **Cài đặt** để đổi ngay trong lúc học. Trình duyệt ghi nhớ lựa chọn cho các lần sau và cập nhật các thẻ đang mở. Tùy chọn này được lưu riêng trên từng trình duyệt, kể cả khi bạn đăng nhập bằng Google.
+
 ## Đăng nhập Google và đồng bộ
 
 1. Chọn **Đăng nhập bằng Google** ở đầu trang hoặc trong **Cài đặt**, rồi chọn tài khoản Google trong cửa sổ bật lên. Dùng cùng tài khoản trên các thiết bị. Mở ảnh đại diện để xem email, trạng thái đồng bộ và nút **Đăng xuất**.
