@@ -1,0 +1,128 @@
+import { env, InterruptableStoppingCriteria, pipeline, TextStreamer } from '@huggingface/transformers'
+import type { ChatRequest } from '../store'
+
+env.allowLocalModels = false
+if (env.backends.onnx.wasm) {
+  env.backends.onnx.wasm.wasmPaths = self.location.origin + '/voice-assets/'
+  env.backends.onnx.wasm.numThreads = 1
+}
+
+export type Command = { id: number; request: ChatRequest } | { id: number; cancel: true }
+export type Reply =
+  | { type: 'progress'; label: string }
+  | { type: 'ready' | 'loadError' }
+  | { type: 'token'; id: number; text: string }
+  | { type: 'done' | 'failed'; id: number }
+
+function send(message: Reply) {
+  self.postMessage(message)
+}
+
+const tasks = {
+  talk: 'Respond warmly as a conversation partner in this scenario. Use one or two short sentences. Ask a relevant question. Do not correct English unless asked.',
+  feedback:
+    'Check the learner’s English. If it is correct, say so. Otherwise give a correction, explain briefly and offer a natural example.',
+  exercise: 'Help with this English practice task. Use short, practical examples.',
+  summary:
+    'Summarize the learner’s conversation and useful next step in two sentences. Exclude sensitive details.',
+  report: 'Write a brief progress update and one suggestion based only on these study records.',
+}
+
+function prompt(request: ChatRequest) {
+  const { mode, messages, memory, context, topic, level } = request
+  if (mode === 'feedback') {
+    const learner = messages.at(-1)?.content.split('Learner text: ').at(-1)?.slice(-800) || ''
+    return [
+      {
+        role: 'system',
+        content:
+          'You are an English grammar tutor. Check one sentence. Keep the meaning and do not answer the question inside it.',
+      },
+      {
+        role: 'user',
+        content:
+          'Correct the grammar in this sentence only. If correct, repeat it unchanged. Sentence: ' +
+          learner,
+      },
+    ]
+  }
+  const system = [
+    'You are an English practice partner. Speak only English. Use plain text.',
+    tasks[mode],
+    'Level: ' + level + '. Topic: ' + topic.slice(0, 360),
+    memory && 'Background: ' + memory.slice(0, 220),
+  ]
+    .filter(Boolean)
+    .join('\n')
+  const turns = messages.slice(-5).map(({ role, content }) => ({ role, content: content.slice(-450) }))
+  if (mode === 'summary' || mode === 'report') {
+    return [
+      { role: 'system', content: system },
+      {
+        role: 'user',
+        content: turns.map((turn) => turn.role + ': ' + turn.content).join('\n'),
+      },
+    ]
+  }
+  const last = turns.at(-1)
+  if (last && context)
+    last.content = 'Reference text: ' + context.slice(0, 900) + '\nQuestion: ' + last.content
+  return [{ role: 'system', content: system }, ...turns]
+}
+
+async function start() {
+  const generate = await pipeline('text-generation', 'HuggingFaceTB/SmolLM2-360M-Instruct', {
+    dtype: 'q8',
+    device: 'wasm',
+    progress_callback(event) {
+      if (event.status === 'ready' || !event.file.endsWith('.onnx')) return
+      if (event.status === 'progress') {
+        const percent = Math.floor(event.progress)
+        const loaded =
+          Number.isFinite(percent) && percent >= 0 && percent <= 100
+            ? percent + '%'
+            : Math.floor(event.loaded / 1_000_000) + ' MB'
+        send({ type: 'progress', label: 'Đang tải SmolLM2 · ' + loaded })
+      }
+      if (event.status === 'done') send({ type: 'progress', label: 'Đang khởi động SmolLM2…' })
+    },
+  })
+  // Only one WASM inference at a time. Queued turns can also be interrupted.
+  const jobs = new Map<number, InterruptableStoppingCriteria>()
+  let queue = Promise.resolve()
+  self.onmessage = ({ data }: MessageEvent<Command>) => {
+    const { id } = data
+    if ('cancel' in data) {
+      jobs.get(id)?.interrupt()
+      return
+    }
+    const stop = new InterruptableStoppingCriteria()
+    jobs.set(id, stop)
+    queue = queue.then(async () => {
+      try {
+        if (stop.interrupted) return
+        const options = {
+          streamer: new TextStreamer(generate.tokenizer, {
+            skip_prompt: true,
+            callback_function: (text) => {
+              if (text && !stop.interrupted) send({ type: 'token', id, text })
+            },
+          }),
+          stopping_criteria: [stop],
+          max_new_tokens: data.request.mode === 'talk' ? 75 : 140,
+          repetition_penalty: 1.1,
+          do_sample: false,
+        }
+        await generate(prompt(data.request), options)
+        if (!stop.interrupted) send({ type: 'done', id })
+      } catch {
+        send({ type: 'failed', id })
+      } finally {
+        jobs.delete(id)
+      }
+    })
+  }
+  send({ type: 'ready' })
+}
+
+void start().catch(() => send({ type: 'loadError' }))
