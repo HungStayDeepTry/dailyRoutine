@@ -1,0 +1,597 @@
+import { useState } from 'react'
+import {
+  ArrowRight,
+  Bookmark,
+  BookmarkCheck,
+  Check,
+  ChevronRight,
+  Clock3,
+  Headphones,
+  MessageCircle,
+  Mic,
+  RefreshCcw,
+  Search,
+  Sparkles,
+  Trash2,
+  Volume2,
+} from 'lucide-react'
+import { Modal, Week } from './App'
+import {
+  cardKey,
+  cardsDue,
+  dateKey,
+  dayDate,
+  durationText,
+  intensities,
+  labels,
+  levels,
+  list,
+  minutes,
+  modes,
+  prettyDate,
+  topicById,
+  type Card,
+  type Conversation,
+  type Entry,
+  type Intensity,
+  type Phase,
+  type Profile,
+} from './data'
+import { material, topics, type Level, type Topic } from './lessons/curriculum'
+import { askAI, checkStatus, put, toggleLocal, useBook } from './store'
+import type { TalkSetup } from './Talk'
+import type { useVoice } from './voice'
+
+type Player = ReturnType<typeof useVoice>
+type Launch = (setup: TalkSetup) => void
+export function Settings({ profile, save }: { profile: Profile; save: (p: Profile) => void }) {
+  const { status, local } = useBook()
+  const [p, set] = useState(profile)
+  return (
+    <>
+      <h2>Cài đặt học tập</h2>
+      <form
+        className="preferences"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (p.name.trim()) save({ ...p, name: p.name.trim() })
+        }}
+      >
+        <label>
+          Tên hiển thị
+          <input
+            required
+            maxLength={20}
+            value={p.name}
+            onChange={(e) => set({ ...p, name: e.target.value })}
+          />
+        </label>
+        <fieldset>
+          <legend>Trình độ tiếng Anh</legend>
+          <div className="choices">
+            {levels.map((l) => (
+              <button
+                type="button"
+                key={l}
+                aria-pressed={p.level === l}
+                onClick={() => set({ ...p, level: l })}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Giai đoạn hiện tại</legend>
+          <div className="choices">
+            {(['work', 'break'] as Phase[]).map((phase) => (
+              <button
+                type="button"
+                key={phase}
+                aria-pressed={p.phase === phase}
+                onClick={() => set({ ...p, phase })}
+              >
+                {phase === 'work' ? 'Đang đi làm' : 'Đang nghỉ việc'}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Cường độ mặc định</legend>
+          <div className="choices">
+            {intensities.map((n, i) => (
+              <button
+                type="button"
+                key={n}
+                aria-pressed={p.defaults[p.phase] === i}
+                onClick={() => set({ ...p, defaults: { ...p.defaults, [p.phase]: i as Intensity } })}
+              >
+                {n}
+                <small>{minutes[p.phase][i]} phút</small>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Giọng đọc · {p.speed}×</legend>
+          <input
+            aria-label="Tốc độ đọc"
+            type="range"
+            min="0.6"
+            max="1.4"
+            step="0.1"
+            value={p.speed}
+            onChange={(e) => set({ ...p, speed: Number(e.target.value) })}
+          />
+          <label className="row">
+            <span>
+              Dùng giọng Kokoro <small>Tải mô hình tiếng Anh về thiết bị ở lần đọc đầu.</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={p.neural}
+              onChange={(e) => set({ ...p, neural: e.target.checked })}
+            />
+          </label>
+        </fieldset>
+        <div className="soft">
+          <div className="row">
+            <b>Kết nối AI</b>
+            <button type="button" className="icon" aria-label="Kiểm tra kết nối" onClick={checkStatus}>
+              <RefreshCcw size={16} />
+            </button>
+          </div>
+          <p>
+            {status.ready
+              ? 'Cloudflare đã kết nối · ' +
+                status.used.toLocaleString('vi-VN') +
+                ' / ' +
+                status.limit.toLocaleString('vi-VN') +
+                ' Neurons ước tính hôm nay.'
+              : 'Đang dùng bài học trên máy. Xem mục Kết nối Cloudflare trong README của dự án để bật hội thoại AI và đồng bộ.'}
+          </p>
+          {!status.ready && (
+            <>
+              <p>{local.label}</p>
+              <button type="button" className="pill" onClick={toggleLocal}>
+                {local.loading ? 'Hủy tải' : local.ready ? 'Tắt AI trên máy' : 'Bật AI trên máy'}
+              </button>
+            </>
+          )}
+        </div>
+        <button className="primary wide" disabled={!p.name.trim()}>
+          Lưu cài đặt
+        </button>
+      </form>
+    </>
+  )
+}
+
+export function WordCard({ topic, level, player }: { topic: Topic; level: Level; player: Player }) {
+  const { db } = useBook()
+  const [i, setIndex] = useState(0)
+  const phrases = material(topic.id, level).phrases
+  const card = phrases[i % phrases.length]
+  const key = cardKey(card.en)
+  const saved = !!db[key]?.value
+  return (
+    <section className="box phrase">
+      <div className="row">
+        <h2>Cụm từ hôm nay</h2>
+        <button
+          className="icon"
+          aria-label={saved ? 'Bỏ lưu' : 'Lưu cụm từ'}
+          onClick={() => put({ [key]: saved ? null : { ...card, due: dateKey() } })}
+        >
+          {saved ? <BookmarkCheck size={20} /> : <Bookmark size={20} />}
+        </button>
+      </div>
+      <div className="row">
+        <h3 lang="en">{card.en}</h3>
+        <button
+          className="icon"
+          aria-label="Nghe phát âm"
+          onClick={() => {
+            player.cancel()
+            player.speak(card.en)
+          }}
+        >
+          <Volume2 size={19} />
+        </button>
+      </div>
+      <p>{card.vi}</p>
+      <button className="text-link" onClick={() => setIndex(i + 1)}>
+        Cụm tiếp theo <ArrowRight size={16} />
+      </button>
+      {player.error && <small>{player.error}</small>}
+    </section>
+  )
+}
+
+export function Practice({
+  chosen,
+  select,
+  level,
+  talk,
+}: {
+  chosen: string
+  select: (id: string) => void
+  level: Level
+  talk: Launch
+}) {
+  const [query, setQuery] = useState('')
+  const [category, setCategory] = useState('Tất cả')
+  const [detail, show] = useState<Topic>()
+  const categories = ['Tất cả', ...new Set(topics.map((t) => t.category))]
+  const shown = topics.filter(
+    (t) =>
+      (category === 'Tất cả' || t.category === category) &&
+      (t.title + ' ' + t.description).toLowerCase().includes(query.trim().toLowerCase()),
+  )
+  return (
+    <>
+      <div className="row page-title">
+        <h1>Thư viện luyện tập</h1>
+        <label className="search">
+          <Search size={18} />
+          <input placeholder="Tìm chủ đề" value={query} onChange={(e) => setQuery(e.target.value)} />
+        </label>
+      </div>
+      <div className="filters">
+        {categories.map((c) => (
+          <button className="pill" key={c} aria-pressed={category === c} onClick={() => setCategory(c)}>
+            {c}
+          </button>
+        ))}
+      </div>
+      <div className="library">
+        {shown.map((t) => (
+          <button key={t.id} className="box topic" onClick={() => show(t)}>
+            <span className="row">
+              <span className="eyebrow">{t.category}</span>
+              {chosen === t.id && <Check size={18} />}
+            </span>
+            <b lang="en">{t.title}</b>
+            <span>{t.description}</span>
+            <span className="row">
+              <small>{level}</small>
+              <ArrowRight size={18} />
+            </span>
+          </button>
+        ))}
+      </div>
+      {!shown.length && <p>Chưa có kết quả. Anh có thể tự chọn chủ đề để trò chuyện.</p>}
+      <button className="primary" onClick={() => talk({ mode: modes[0], topic: query.trim() })}>
+        <Mic size={18} />
+        {query.trim() ? 'Trò chuyện về “' + query.trim() + '”' : 'Trò chuyện tự do'}
+      </button>
+      {detail && (
+        <Modal title={detail.title} close={() => show(undefined)}>
+          <h2>{detail.title}</h2>
+          <p>{detail.goal}</p>
+          <div className="soft">
+            <b>Cụm từ sẽ học</b>
+            {material(detail.id, level).phrases.map((p) => (
+              <p key={p.en}>
+                {p.en} · {p.vi}
+              </p>
+            ))}
+          </div>
+          <div className="line">
+            <button className="primary" onClick={() => select(detail.id)}>
+              Chọn cho hôm nay
+            </button>
+            <button className="pill" onClick={() => talk({ mode: modes[1], topic: detail.title })}>
+              <Mic size={16} />
+              Nhập vai
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+function LearningStats({ day, profile }: { day: string; profile: Profile }) {
+  const { db, status, local } = useBook()
+  const canReport = status.ready || local.ready
+  const [span, setSpan] = useState(7)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const after = dateKey(dayDate(day), 1 - span)
+  const entries = list<Entry>(db, 'done').filter((e) => e.day >= after && e.day <= day)
+  const chats = list<Conversation>(db, 'chat').filter((c) => c.date >= after && c.date <= day)
+  const user = chats.flatMap((c) => c.messages).filter((m) => m.role === 'user' && !m.feedback)
+  const audio = user.filter((m) => m.spoken)
+  const reactions = audio.filter((m) => m.reaction)
+  const scored = entries.filter((e) => e.score !== undefined)
+  const learned = entries.reduce((total, e) => total + e.duration, 0)
+  const full = learned + chats.reduce((n, c) => n + ((db['time/' + c.id]?.value as number) || 0), 0)
+  const stats = [
+    [durationText(full), 'Phút học · mm:ss', Clock3],
+    [
+      audio.length ? durationText(audio.reduce((n, m) => n + (m.spoken || 0), 0)) : '—',
+      'Thời gian nói · mm:ss',
+      Mic,
+    ],
+    [String(user.length), 'Lượt trả lời', MessageCircle],
+    [
+      scored.length ? Math.round(scored.reduce((n, e) => n + e.score!, 0) / scored.length) + '%' : '—',
+      'Nghe và đọc đúng',
+      Headphones,
+    ],
+  ] as const
+  const reportKey = 'report/' + day
+  async function report() {
+    setPending(true)
+    setError('')
+    try {
+      const prompt = JSON.stringify({
+        results: entries.slice(0, 35).map((e) => [labels[e.kind], topicById(e.topicId).title, e.score]),
+        sessions: chats.slice(0, 12).map((c) => c.summary || c.topic),
+        minutes: Math.floor(full / 60),
+        contributions: user.length,
+      })
+      put({
+        [reportKey]: await askAI({
+          level: profile.level,
+          mode: 'report',
+          topic: 'Weekly review',
+          memory: '',
+          messages: [{ role: 'user', content: prompt }],
+        }),
+      })
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <>
+      <div className="row page-title">
+        <h1>Tiến độ của {profile.name}</h1>
+        <select
+          aria-label="Khoảng thời gian"
+          value={span}
+          onChange={(e) => setSpan(Number(e.target.value))}
+        >
+          <option value="1">Hôm nay</option>
+          <option value="7">7 ngày qua</option>
+          <option value="30">30 ngày qua</option>
+        </select>
+      </div>
+      <div className="stats">
+        {stats.map(([num, label, Icon]) => (
+          <div key={label} className="box">
+            <Icon size={20} />
+            <strong>{num}</strong>
+            <small>{label}</small>
+          </div>
+        ))}
+      </div>
+      {reactions.length > 0 && (
+        <p>
+          Thời gian phản xạ trung bình{' '}
+          {Math.round(reactions.reduce((n, m) => n + m.reaction!, 0) / reactions.length / 100) / 10} giây
+        </p>
+      )}
+      <div className="progress-grid">
+        <Week day={day} />
+        <section className="box">
+          <h2>Tổng kết tuần</h2>
+          <p className="pre">
+            {String(
+              db[reportKey]?.value ||
+                'Tổng hợp các bài đã học trong 7 ngày và chọn nội dung cần luyện tiếp.',
+            )}
+          </p>
+          <button
+            className="text-link"
+            disabled={pending || !canReport || span !== 7 || (!entries.length && !user.length)}
+            onClick={report}
+          >
+            <Sparkles size={16} />
+            {pending ? 'Đang tổng hợp…' : 'Tạo nhận xét với AI'}
+          </button>
+          {(!canReport || span !== 7 || (!entries.length && !user.length)) && (
+            <small>
+              {!canReport
+                ? 'Cần kết nối AI.'
+                : span !== 7
+                  ? 'Chọn 7 ngày qua để tổng kết.'
+                  : 'Hoàn thành bài đầu tiên để tổng kết.'}
+            </small>
+          )}
+          {error && <small>{error}</small>}
+        </section>
+      </div>
+    </>
+  )
+}
+
+export function Progress({
+  day,
+  profile,
+  talk,
+  review,
+  player,
+}: {
+  day: string
+  profile: Profile
+  talk: Launch
+  review: () => void
+  player: Player
+}) {
+  const { db } = useBook()
+  const [page, setPage] = useState(0)
+  const [detail, show] = useState<Conversation>()
+  const [notes, setNotes] = useState(String(db.memory?.value || ''))
+  const [saved, setSaved] = useState(false)
+  const entries = list<Entry>(db, 'done')
+  const chats = list<Conversation>(db, 'chat')
+  const cards = list<Card>(db, 'card')
+  const due = cardsDue(db, day)
+  return (
+    <>
+      <LearningStats day={day} profile={profile} />
+      <section className="box records">
+        <div className="filters">
+          {['Bài đã học', 'Hội thoại', 'Sổ tay (' + cards.length + ')', 'Trí nhớ AI'].map((t, i) => (
+            <button key={t} aria-pressed={i === page} className="pill" onClick={() => setPage(i)}>
+              {t}
+            </button>
+          ))}
+        </div>
+        {page === 0 &&
+          (entries.length ? (
+            entries.map((e) => (
+              <div className="record" key={[e.day, e.topicId, e.kind].join('/')}>
+                <small>
+                  {prettyDate(e.day)} · {durationText(e.duration)}{' '}
+                  {e.score !== undefined ? ' · ' + e.score + '%' : ''}
+                </small>
+                <b>
+                  {labels[e.kind]} · {topicById(e.topicId).title}
+                </b>
+                <p className="pre">{e.note}</p>
+              </div>
+            ))
+          ) : (
+            <p>Bài hoàn thành sẽ được lưu ở đây.</p>
+          ))}
+        {page === 1 && (
+          <div className="menu">
+            {chats.length ? (
+              chats.map((c) => (
+                <button key={c.id} onClick={() => show(c)}>
+                  <span>
+                    {c.topic || c.mode}
+                    <small>
+                      {prettyDate(c.date)} · {c.messages.length} tin nhắn {c.demo ? ' · Luyện mẫu' : ''}
+                    </small>
+                  </span>
+                  <ChevronRight />
+                </button>
+              ))
+            ) : (
+              <p>Lịch sử sẽ hiện khi anh gửi tin nhắn đầu tiên.</p>
+            )}
+          </div>
+        )}
+        {page === 2 && (
+          <>
+            {due.length ? (
+              <button className="primary" onClick={review}>
+                Ôn {due.length} mục đến hạn
+              </button>
+            ) : (
+              <p>
+                {cards.length
+                  ? 'Đã ôn hết các mục đến hạn.'
+                  : 'Bấm biểu tượng lưu trong bài học để thêm cụm từ.'}
+              </p>
+            )}
+            {cards.map((c) => (
+              <div className="row record" key={c.en}>
+                <span className="grow pre">
+                  <b>{c.en}</b>
+                  <p>{c.vi}</p>
+                  <small>Ôn ngày {prettyDate(c.due)}</small>
+                </span>
+                <button
+                  className="icon"
+                  aria-label="Nghe mẫu"
+                  onClick={() => {
+                    player.cancel()
+                    player.speak(c.en)
+                  }}
+                >
+                  <Volume2 size={18} />
+                </button>
+                <button
+                  className="icon"
+                  aria-label="Bỏ lưu"
+                  onClick={() => put({ [cardKey(c.en)]: null })}
+                >
+                  <Trash2 size={18} />
+                </button>
+              </div>
+            ))}
+          </>
+        )}
+        {page === 3 && (
+          <div className="preferences">
+            <label>
+              Những điều anh muốn AI ghi nhớ
+              <textarea
+                rows={3}
+                maxLength={900}
+                placeholder="Mục tiêu học, sở thích hay cách trò chuyện…"
+                value={notes}
+                onChange={(e) => {
+                  setNotes(e.target.value)
+                  setSaved(false)
+                }}
+              />
+            </label>
+            <button
+              className="primary"
+              onClick={() => {
+                put({ memory: notes.trim() })
+                setSaved(true)
+              }}
+            >
+              {saved ? 'Đã lưu' : 'Lưu ghi chú'}
+            </button>
+            {chats
+              .filter((c) => c.summary)
+              .map((c) => (
+                <div key={c.id} className="record">
+                  <b>{c.topic || c.mode}</b>
+                  <p>{c.summary}</p>
+                  <button
+                    className="text-link"
+                    onClick={() => put({ ['chat/' + c.id]: { ...c, summary: undefined } })}
+                  >
+                    Quên bản tóm tắt
+                  </button>
+                </div>
+              ))}
+          </div>
+        )}
+      </section>
+      {detail && (
+        <Modal title="Hội thoại" close={() => show(undefined)}>
+          <h2>{detail.topic || detail.mode}</h2>
+          <div className="messages">
+            {detail.messages.map((m, i) => (
+              <p className={'bubble ' + m.role} key={i}>
+                {m.content}
+              </p>
+            ))}
+          </div>
+          <div className="line">
+            <button
+              className="primary"
+              onClick={() => talk({ mode: detail.mode, topic: detail.topic, previous: detail })}
+            >
+              Tiếp tục
+            </button>
+            <button
+              className="pill"
+              onClick={() => {
+                if (window.confirm('Xóa hội thoại và bản tóm tắt này?')) {
+                  put({ ['chat/' + detail.id]: null })
+                  show(undefined)
+                }
+              }}
+            >
+              Xóa hội thoại
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}

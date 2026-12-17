@@ -1,0 +1,78 @@
+.icon.attach-trigger {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+}
+
+.attach-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.attach-preview .muted {
+  margin: 0;
+  font-size: 14px;
+}
+
+.attach-name {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.attach-preview textarea,
+.attach-pager input {
+  border: 1px solid #d8e0dc;
+  border-radius: 10px;
+  background: #f9faf7;
+  color: inherit;
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.attach-preview textarea {
+  padding: 14px;
+  line-height: 1.65;
+  width: 100%;
+  height: clamp(140px, 35dvh, 320px);
+  resize: vertical;
+  font-size: 16px;
+}
+
+.attach-image {
+  display: block;
+  max-width: 100%;
+  max-height: 45dvh;
+  border-radius: 12px;
+  margin: auto;
+}
+
+.attach-pager,
+.attach-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.attach-pager {
+  justify-content: center;
+  font-size: 14px;
+}
+
+.attach-pager input {
+  padding: 7px 3px;
+  width: 4.5em;
+  text-align: center;
+  font-size: 16px;
+}
+
+.attach-actions .primary {
+  margin-left: auto;
+}
+
+.attach-preview button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}

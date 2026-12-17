@@ -1,0 +1,664 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  AudioLines,
+  Bookmark,
+  Check,
+  CircleStop,
+  FileText,
+  Mic,
+  MicOff,
+  Pencil,
+  PhoneOff,
+  Play,
+  Send,
+  Settings2,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react'
+import { Modal, Orb } from './App'
+import { askAI, getBook, put, useBook } from './store'
+import { topics, material } from './lessons/curriculum'
+import {
+  modes,
+  durationText,
+  cardKey,
+  dateKey,
+  type Conversation,
+  type Message,
+  type Profile,
+} from './data'
+import { assessPronunciation, useVoice } from './voice'
+import { Attachment, type DocumentPart } from './Attachment'
+import './talk.css'
+
+export type TalkSetup = { topic: string; mode: string; routine?: boolean; previous?: Conversation }
+type Props = {
+  profile: Profile
+  initial: TalkSetup
+  memory: string
+  day: string
+  settings: () => void
+  onReset: () => void
+  onEnd: (completed: boolean, note: string) => void
+}
+const prompts = [
+  'Chat like a friend. Ask a single short follow-up in English.',
+  'Play the other person in a realistic roleplay. Start in character and introduce an unexpected constraint.',
+  'Give one quick real-life situation at a time. Wait for my spontaneous reply.',
+  'Model one short English phrase, then wait for me to repeat it. Give another when I am ready.',
+  'Give one short phrase at a time for pronunciation practice.',
+  'Take the opposite side in a friendly debate. Keep arguments brief.',
+  'Be the interviewer. Ask one realistic interview question at a time, including follow-ups.',
+]
+const starter = [
+  'What was the best part of your day?',
+  'Hi there! What can I get for you today?',
+  'Your train has been cancelled. What would you ask at the ticket counter?',
+  'Could you give me a little more time?',
+  "I'd like a small coffee, please.",
+  'Should everyone have a four-day work week? Why?',
+  'Could you tell me about a challenge you faced at work?',
+]
+const nextQuestions = [
+  'Could you tell me a little more about that?',
+  'What other options would you consider?',
+  'How would you explain that to a friend?',
+  'What question would you ask me next?',
+  'Can you sum up your point in one sentence?',
+]
+const errors =
+  /correct (?:me|my|the)|review (?:our|my)|any mistakes|sửa (?:câu|giúp|lỗi|cho)|góp ý|nói .*tự nhiên|say .*more naturally|check my (?:english|grammar)/i
+
+function feedbackTarget(history: Message[], request: string) {
+  const previous = history.filter((m) => m.role === 'user' && !m.feedback).map((m) => m.content)
+  if (/conversation|hội thoại|cuộc trò chuyện/i.test(request)) return previous.slice(-20).join('\n')
+  return previous.at(-1)
+}
+
+function startConversation(setup: TalkSetup, day: string): Conversation {
+  return {
+    id: crypto.randomUUID(),
+    date: day,
+    topic: setup.topic,
+    mode: setup.mode,
+    messages: setup.previous?.messages ?? [],
+  }
+}
+
+export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }: Props) {
+  const { status, db, local } = useBook()
+  const canChat = status.ready || local.ready
+  const [session, setSession] = useState(() => startConversation(initial, day))
+  const [options, showOptions] = useState(false)
+  const [speakOn, setSpeakOn] = useState(true)
+  const speakerEnabled = useRef(true)
+  const [text, setText] = useState('')
+  const [partial, setPartial] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [warning, setWarning] = useState('')
+  const [file, attach] = useState<DocumentPart | null>(null)
+  const [document, keepDocument] = useState<DocumentPart | null>(null)
+  const [elapsed, setElapsed] = useState(0)
+  const [phrase, practice] = useState<string | null>(null)
+  const [analysis, setAnalysis] = useState('')
+  const [assessing, setAssessing] = useState(false)
+  const [saving, setSaving] = useState<string | null>(null)
+  const [meaning, setMeaning] = useState('')
+  const [ending, setEnding] = useState(false)
+  const controller = useRef<AbortController | null>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const ended = useRef(0)
+  const initialLength = useRef(session.messages.length)
+  const started = useRef(0)
+  const latest = useRef(session)
+  latest.current = session
+  const index = Math.max(0, modes.indexOf(session.mode))
+  const isPractice = index === 3 || index === 4
+  const match = topics.find((t) => t.title === session.topic)
+  const example = match ? material(match.id, profile.level).audio : starter[index]
+  const intro = match && index === 1 && match.id !== 'coffee' ? example : starter[index]
+  const voice = useVoice({
+    ...profile,
+    online: status.ready,
+    onText: (s, seconds) => void submit(s, seconds),
+    onInterrupt: stopAnswer,
+  })
+  const startedChat = session.messages.length > initialLength.current
+  const hasAnswer = session.messages
+    .slice(initialLength.current)
+    .some((m) => m.role === 'user' && !m.feedback)
+  const support = 'Bài luyện theo mẫu · Bật AI trong Cài đặt để hội thoại tự do.'
+  const key = 'chat/' + session.id
+
+  const completed = useRef(false)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (started.current) setElapsed(Math.floor((Date.now() - started.current) / 1000))
+    }, 1000)
+    return () => {
+      window.clearInterval(id)
+      controller.current?.abort()
+      const chat = latest.current
+      if (!completed.current && started.current && chat.messages.length > initialLength.current) {
+        put({ ['time/' + chat.id]: Math.round((Date.now() - started.current) / 1000) })
+      }
+    }
+  }, [])
+  useEffect(() => {
+    if (!voice.speaking) ended.current = performance.now()
+  }, [voice.speaking])
+  useEffect(() => {
+    const box = listRef.current
+    if (box) box.scrollTop = box.scrollHeight
+  }, [session, partial, warning, loading])
+
+  function stopAnswer() {
+    controller.current?.abort()
+    controller.current = null
+    setPartial('')
+    setLoading(false)
+    voice.cancel()
+  }
+  function save(chat: Conversation) {
+    latest.current = chat
+    setSession(chat)
+    put({ ['chat/' + chat.id]: chat })
+  }
+  async function submit(input: string, seconds?: number, requested = false, opening = false) {
+    const clean = input.trim()
+    if (!clean || ending) return
+    if (/check my pronunciation|sửa phát âm|kiểm tra phát âm/i.test(clean)) {
+      openPractice([...session.messages].reverse().find((m) => m.role === 'user')?.content || starter[4])
+      setText('')
+      return
+    }
+    const feedback = requested || errors.test(clean)
+    if (!canChat && (feedback || file)) {
+      setWarning('Tính năng này cần kết nối AI. Mở Cài đặt để chọn mô hình.')
+      return
+    }
+    if (!started.current) started.current = Date.now()
+    stopAnswer()
+    const abort = new AbortController()
+    controller.current = abort
+    const doc = file || document
+    if (file) {
+      keepDocument(file)
+      attach(null)
+    }
+    const target = feedback ? feedbackTarget(latest.current.messages, clean) : undefined
+    const message: Message = {
+      role: 'user',
+      content: clean,
+      spoken: seconds,
+      file: file?.name,
+      feedback,
+    }
+    if (seconds && ended.current && session.messages.length)
+      message.reaction = Math.max(0, performance.now() - ended.current - seconds * 1000)
+    const all = [...latest.current.messages, message]
+    const base: Conversation = {
+      ...latest.current,
+      demo: !canChat,
+      messages: opening ? latest.current.messages : all,
+    }
+    if (!opening) save(base)
+    if (!seconds) setText('')
+    setWarning('')
+    setLoading(true)
+    let spoken = 0
+    const update = (value: string) => {
+      setPartial(value)
+      if (speakerEnabled.current && !feedback) {
+        const complete = value.slice(spoken).match(/^[\s\S]*?[.!?](?:\s+|$)/)?.[0]
+        if (complete) {
+          voice.speak(complete)
+          spoken += complete.length
+        }
+      }
+    }
+    try {
+      let answer: string
+      if (canChat) {
+        const selection: Message[] = target
+          ? [
+              {
+                role: 'user',
+                content:
+                  'Check only the following English from the learner. ' +
+                  clean +
+                  '\nLearner text: ' +
+                  target.slice(-12000),
+              },
+            ]
+          : all.slice(-80)
+        answer = await askAI(
+          {
+            mode: feedback ? 'feedback' : 'talk',
+            level: profile.level,
+            topic: feedback ? session.topic : prompts[index] + ' ' + session.topic,
+            memory: feedback ? '' : memory,
+            messages: selection,
+            context: doc?.context,
+            image: doc?.image,
+          },
+          abort.signal,
+          update,
+        )
+        if (target) answer = '“' + target + '”\n\n' + answer
+      } else {
+        const turn = base.messages.filter((m) => m.role === 'user').length
+        answer = opening
+          ? intro
+          : nextQuestions[(turn - 1 + nextQuestions.length) % nextQuestions.length]
+        if (!opening && isPractice)
+          answer = material(topics[turn % topics.length].id, profile.level).phrases[0].en
+      }
+      if (abort.signal.aborted) return
+      if (speakerEnabled.current && !feedback && answer.slice(spoken).trim())
+        voice.speak(answer.slice(spoken))
+      save({ ...base, messages: [...base.messages, { role: 'assistant', content: answer, feedback }] })
+    } catch (error) {
+      if (!abort.signal.aborted) setWarning((error as Error).message)
+    } finally {
+      if (controller.current === abort) {
+        setPartial('')
+        setLoading(false)
+        controller.current = null
+      }
+    }
+  }
+
+  function openPractice(target: string) {
+    stopAnswer()
+    voice.stop()
+    setAnalysis('')
+    practice(target.trim().split(/\s+/).slice(0, 12).join(' '))
+  }
+  async function analyze() {
+    if (!phrase || !voice.lastRecording) return
+    setAssessing(true)
+    try {
+      setAnalysis(await assessPronunciation(phrase, voice.lastRecording))
+    } catch (e) {
+      setAnalysis((e as Error).message)
+    } finally {
+      setAssessing(false)
+    }
+  }
+  async function finish() {
+    if (ending) return
+    completed.current = true
+    setEnding(true)
+    voice.stop()
+    stopAnswer()
+    const chat = latest.current
+    if (startedChat && hasAnswer) {
+      const summary = (chat.topic || chat.mode) + ' · ' + chat.messages.length + ' tin nhắn'
+      if (!initial.routine) put({ ['time/' + chat.id]: elapsed })
+      if (canChat && !chat.demo) {
+        void askAI({
+          messages: chat.messages.slice(-60),
+          mode: 'summary',
+          topic: chat.topic || chat.mode,
+          level: profile.level,
+          memory: '',
+        })
+          .then((result) => {
+            const previous = getBook()[key]?.value as Conversation | undefined
+            if (previous && previous.messages.length === chat.messages.length)
+              put({ [key]: { ...previous, summary: result } })
+          })
+          .catch(() => {})
+      }
+      onEnd(!!initial.routine, summary)
+    } else onEnd(false, '')
+  }
+  function reset(mode: string, topic: string) {
+    stopAnswer()
+    voice.stop()
+    if (startedChat && hasAnswer) put({ ['time/' + session.id]: elapsed })
+    setSession(startConversation({ topic, mode }, day))
+    initialLength.current = 0
+    started.current = 0
+    setElapsed(0)
+    setText('')
+    keepDocument(null)
+    attach(null)
+    setWarning('')
+    showOptions(false)
+    onReset()
+  }
+  function listen(s: string) {
+    voice.cancel()
+    voice.speak(s)
+  }
+  return (
+    <section className="talk-shell">
+      <div className="talk-top">
+        <div className="row talk-header">
+          <button className="pill" onClick={() => showOptions(true)}>
+            {session.mode}
+            <Pencil size={14} />
+          </button>
+          <span>{durationText(elapsed)}</span>
+          <button className="icon" onClick={settings} aria-label="Cài đặt giọng nói">
+            <Settings2 size={21} />
+          </button>
+        </div>
+        <Orb live={voice.active || voice.speaking} />
+        <h2>{session.topic || (canChat ? 'Trò chuyện với AI' : 'Luyện hội thoại')}</h2>
+        <p aria-live="polite">{loading && !voice.speaking ? 'Đang trả lời…' : voice.status}</p>
+        <div className="talk-controls">
+          <button
+            className="round"
+            title={speakOn ? 'Tắt loa' : 'Bật loa'}
+            aria-label={speakOn ? 'Tắt loa' : 'Bật loa'}
+            onClick={() => {
+              voice.cancel()
+              speakerEnabled.current = !speakOn
+              setSpeakOn(!speakOn)
+            }}
+          >
+            {speakOn ? <Volume2 /> : <VolumeX />}
+          </button>
+          <button
+            className="primary"
+            onClick={() => {
+              if (voice.active) voice.stop()
+              else {
+                if (!started.current) started.current = Date.now()
+                void voice.start()
+              }
+            }}
+          >
+            {voice.active ? <MicOff size={19} /> : <Mic size={19} />}
+            {voice.active ? 'Tắt mic' : 'Bật mic'}
+          </button>
+          <button className="round hangup" aria-label="Kết thúc" title="Kết thúc" onClick={finish}>
+            <PhoneOff size={19} />
+          </button>
+        </div>
+        {voice.error && <p className="warning">{voice.error}</p>}
+      </div>
+      <div className="chat-box">
+        <div className="row chat-label">
+          <h3>Hội thoại</h3>
+          <div className="chat-tools">
+            <button
+              className="text-link"
+              onClick={() =>
+                openPractice(
+                  isPractice ? starter[index] : session.messages.at(-1)?.content || starter[4],
+                )
+              }
+            >
+              <AudioLines size={16} />
+              Phát âm
+            </button>
+            {startedChat && hasAnswer && (
+              <button onClick={finish} className="text-link">
+                <Check size={16} />
+                {initial.routine ? 'Xong bài nói' : 'Kết thúc'}
+              </button>
+            )}
+          </div>
+        </div>
+        {!canChat && (
+          <button className="model-note" onClick={settings}>
+            {support}
+          </button>
+        )}
+        {status.ready && status.used / status.limit >= 0.7 && (
+          <small>
+            Đã dùng khoảng {Math.round((100 * status.used) / status.limit)}% hạn mức AI. Đang tiết kiệm
+            ngữ cảnh.
+          </small>
+        )}
+        <div className="messages" ref={listRef}>
+          {!session.messages.length && !loading && (
+            <div className="start-talk">
+              <p>{match?.goal || 'Anh có thể bật mic để nói, gõ tin nhắn hoặc gửi tài liệu.'}</p>
+              <button
+                className="pill"
+                onClick={() =>
+                  submit('Begin this conversation. Give me the first prompt.', undefined, false, true)
+                }
+              >
+                <Play size={15} />
+                {canChat ? 'Để AI mở lời' : 'Nghe câu gợi ý'}
+              </button>
+              {isPractice && (
+                <button className="pill" onClick={() => openPractice(intro)}>
+                  Thu âm và luyện lại
+                </button>
+              )}
+            </div>
+          )}
+          {session.messages.map((m, i) => (
+            <div className={'entry ' + m.role} key={session.id + i}>
+              <div className={'bubble ' + m.role}>
+                {m.file && (
+                  <small>
+                    <FileText size={15} />
+                    {m.file}
+                  </small>
+                )}
+                {m.feedback && m.role === 'assistant' && <b>Nhận xét theo yêu cầu</b>}
+                {m.content}
+              </div>
+              <div className="message-actions">
+                <button title="Nghe mẫu" aria-label="Nghe mẫu" onClick={() => listen(m.content)}>
+                  <Volume2 size={15} />
+                </button>
+                <button title="Nói lại" aria-label="Nói lại" onClick={() => openPractice(m.content)}>
+                  <Mic size={15} />
+                </button>
+                <button
+                  title="Lưu vào sổ tay"
+                  aria-label="Lưu vào sổ tay"
+                  onClick={() => {
+                    setMeaning('')
+                    setSaving(m.content)
+                  }}
+                >
+                  {db[cardKey(m.content)]?.value ? <Check size={15} /> : <Bookmark size={15} />}
+                </button>
+              </div>
+            </div>
+          ))}
+          {loading && (
+            <div className="bubble assistant" aria-live="polite">
+              {partial || '…'}
+            </div>
+          )}
+          {warning && <p className="warning">{warning}</p>}
+        </div>
+        {hasAnswer && canChat && !loading && (
+          <button
+            className="correct text-link"
+            onClick={() => submit('Please correct my last sentence.', undefined, true)}
+          >
+            <Sparkles size={14} />
+            Sửa câu vừa nói
+          </button>
+        )}
+        {(file || document) && (
+          <div className="document">
+            <FileText size={16} />
+            {(file || document)?.name}
+            <button
+              aria-label="Gỡ tài liệu"
+              onClick={() => {
+                attach(null)
+                keepDocument(null)
+              }}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        )}
+        <form
+          className="composer"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (loading) stopAnswer()
+            else void submit(text || (file ? 'Please read this aloud.' : ''))
+          }}
+        >
+          <Attachment value={file} onChange={attach} speak={listen} cancel={voice.cancel} />
+          <textarea
+            aria-label="Tin nhắn"
+            maxLength={16000}
+            rows={1}
+            placeholder="Nhập tin nhắn hoặc nhờ sửa câu…"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                e.currentTarget.form?.requestSubmit()
+              }
+            }}
+          />
+          <button
+            className="send"
+            aria-label={loading ? 'Dừng phản hồi' : 'Gửi'}
+            disabled={!text.trim() && !file && !loading}
+          >
+            {loading ? <CircleStop size={19} /> : <Send size={17} />}
+          </button>
+        </form>
+      </div>
+      {options && (
+        <Modal title="Chế độ nói" close={() => showOptions(false)}>
+          <h2>Cuộc trò chuyện mới</h2>
+          <form
+            className="preferences"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const form = new FormData(e.currentTarget)
+              reset(String(form.get('mode')), String(form.get('topic')).trim())
+            }}
+          >
+            <label>
+              Chế độ
+              <select name="mode" defaultValue={session.mode}>
+                {modes.map((mode) => (
+                  <option key={mode}>{mode}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Chủ đề
+              <input
+                list="topic-options"
+                name="topic"
+                maxLength={150}
+                placeholder="Tự do hoặc nhập chủ đề"
+                defaultValue={session.topic}
+                readOnly={initial.routine}
+              />
+            </label>
+            <datalist id="topic-options">
+              {topics.map((t) => (
+                <option key={t.id} value={t.title} />
+              ))}
+            </datalist>
+            <button className="primary">Bắt đầu lượt mới</button>
+          </form>
+        </Modal>
+      )}
+      {phrase !== null && (
+        <Modal
+          title="Luyện phát âm"
+          close={() => {
+            voice.stop()
+            practice(null)
+          }}
+        >
+          <h2>Luyện phát âm</h2>
+          <div className="preferences">
+            <label>
+              Câu tiếng Anh · tối đa 12 từ
+              <textarea
+                rows={2}
+                value={phrase}
+                onChange={(e) => {
+                  practice(e.target.value)
+                  setAnalysis('')
+                }}
+              />
+            </label>
+            <div className="line">
+              <button className="pill" onClick={() => listen(phrase)}>
+                <Volume2 size={17} />
+                Nghe mẫu
+              </button>
+              <button
+                className="primary"
+                disabled={assessing || voice.recordingSample || !phrase.trim()}
+                onClick={async () => {
+                  setAnalysis('')
+                  try {
+                    await voice.recordSample()
+                  } catch (e) {
+                    setAnalysis((e as Error).message)
+                  }
+                }}
+              >
+                <Mic size={16} />
+                {voice.recordingSample ? 'Đang thu…' : 'Thu 5 giây'}
+              </button>
+            </div>
+            {voice.lastRecording && (
+              <>
+                <audio controls src={voice.lastRecording} />
+                <small>
+                  Phân tích trên thiết bị. Lần đầu cần tải mô hình âm vị khoảng 175 MB và giọng Kokoro.
+                </small>
+                <button className="pill" disabled={assessing || voice.recordingSample} onClick={analyze}>
+                  {assessing ? 'Đang phân tích…' : 'So sánh với giọng mẫu'}
+                </button>
+              </>
+            )}
+            {analysis && <p className="soft pre">{analysis}</p>}
+          </div>
+        </Modal>
+      )}
+      {saving !== null && (
+        <Modal title="Lưu câu" close={() => setSaving(null)}>
+          <h2>Lưu vào sổ tay</h2>
+          <form
+            className="preferences"
+            onSubmit={(e) => {
+              e.preventDefault()
+              put({
+                [cardKey(saving)]: {
+                  en: saving.trim(),
+                  vi: meaning.trim() || 'Câu đã lưu trong hội thoại',
+                  due: dateKey(),
+                },
+              })
+              setSaving(null)
+            }}
+          >
+            <label>
+              Câu cần ôn
+              <textarea required rows={3} value={saving} onChange={(e) => setSaving(e.target.value)} />
+            </label>
+            <label>
+              Ghi chú hoặc nghĩa tiếng Việt
+              <input value={meaning} onChange={(e) => setMeaning(e.target.value)} />
+            </label>
+            <button className="primary" disabled={!saving.trim()}>
+              Lưu lại
+            </button>
+          </form>
+        </Modal>
+      )}
+    </section>
+  )
+}
