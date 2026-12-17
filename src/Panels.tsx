@@ -16,6 +16,7 @@ import {
   Volume2,
 } from 'lucide-react'
 import { Modal, Week } from './App'
+import { AccountPanel } from './Account'
 import {
   cardKey,
   cardsDue,
@@ -44,12 +45,22 @@ import type { useVoice } from './voice'
 
 type Player = ReturnType<typeof useVoice>
 type Launch = (setup: TalkSetup) => void
-export function Settings({ profile, save }: { profile: Profile; save: (p: Profile) => void }) {
+export function Settings({
+  profile,
+  save,
+  warnOnSwitch,
+}: {
+  profile: Profile
+  save: (p: Profile) => void
+  warnOnSwitch: boolean
+}) {
   const { status, local } = useBook()
-  const [p, set] = useState(profile)
+  const [draft, set] = useState<Profile | null>(null)
+  const p = draft ?? profile
   return (
     <>
       <h2>Cài đặt học tập</h2>
+      {onPages && <AccountPanel warnOnSwitch={warnOnSwitch || !!draft} />}
       <form
         className="preferences"
         onSubmit={(e) => {
@@ -155,7 +166,7 @@ export function Settings({ profile, save }: { profile: Profile; save: (p: Profil
           </p>
           {!status.ready && (
             <>
-              <p>Tiến độ và lịch sử trò chuyện được lưu trong trình duyệt này.</p>
+              {!onPages && <p>Tiến độ và lịch sử trò chuyện được lưu trong trình duyệt này.</p>}
               {local.loading && (
                 <button type="button" className="pill" onClick={releaseEngine}>
                   Hủy tải
@@ -463,12 +474,14 @@ function LearningStats({ day, profile }: { day: string; profile: Profile }) {
 export function Progress({
   day,
   profile,
+  onUnsavedNotes,
   talk,
   review,
   player,
 }: {
   day: string
   profile: Profile
+  onUnsavedNotes: (dirty: boolean) => void
   talk: Launch
   review: () => void
   player: Player
@@ -476,7 +489,8 @@ export function Progress({
   const { db } = useBook()
   const [page, setPage] = useState(0)
   const [detail, show] = useState<Conversation>()
-  const [notes, setNotes] = useState(String(db.memory?.value || ''))
+  const [noteDraft, setNotes] = useState<string | null>(null)
+  const notes = noteDraft ?? String(db.memory?.value || '')
   const [saved, setSaved] = useState(false)
   const entries = list<Entry>(db, 'done')
   const chats = list<Conversation>(db, 'chat')
@@ -581,6 +595,7 @@ export function Progress({
                 value={notes}
                 onChange={(e) => {
                   setNotes(e.target.value)
+                  onUnsavedNotes(e.target.value !== (db.memory?.value || ''))
                   setSaved(false)
                 }}
               />
@@ -589,6 +604,8 @@ export function Progress({
               className="primary"
               onClick={() => {
                 put({ memory: notes.trim() })
+                setNotes(null)
+                onUnsavedNotes(false)
                 setSaved(true)
               }}
             >

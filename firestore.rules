@@ -1,0 +1,21 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /notebooks/{uid} {
+      function owner() {
+        return request.auth != null
+          && request.auth.uid == uid
+          && request.auth.token.firebase.sign_in_provider == 'google.com';
+      }
+      function validBook(version) {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['state', 'version'])
+          && data.version is int && data.version == version
+          && data.state is string && data.state.size() <= 950000;
+      }
+      allow get: if owner();
+      allow create: if owner() && validBook(1);
+      allow update: if owner() && validBook(resource.data.version + 1);
+    }
+  }
+}

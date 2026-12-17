@@ -4,3 +4,4 @@ allowBuilds:
   onnxruntime-node: false
   protobufjs: false
   workerd: true
+  '@firebase/util': false

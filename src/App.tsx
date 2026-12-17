@@ -50,7 +50,8 @@ import {
   type Conversation,
   type RecordValue,
 } from './data'
-import { useBook, askAI, put, getBook, releaseEngine } from './store'
+import { useBook, askAI, put, getBook, releaseEngine, onPages } from './store'
+import { GoogleLogin } from './Account'
 import { useVoice } from './voice'
 import { Settings, Practice, Progress, WordCard } from './Panels'
 import { Talk, type TalkSetup } from './Talk'
@@ -165,14 +166,22 @@ function memoryText(db: ReturnType<typeof getBook>) {
 }
 
 export function App() {
-  const { db, notice, status, local } = useBook()
+  const { db, notice, status, local, account } = useBook()
   const [day, setDay] = useState(dateKey())
   const [tab, setTab] = useState(0)
   const [modal, setModal] = useState<'profile' | 'intensity' | 'topics' | null>(null)
   const [activity, setActivity] = useState<Exclude<Kind, 'speaking'> | null>(null)
   const [talk, setTalk] = useState<TalkSetup>({ mode: modes[0], topic: '' })
   const [toast, setToast] = useState('')
-  const profile = (db.profile?.value as Profile) || initial
+  const [unsavedNotes, setUnsavedNotes] = useState(false)
+  const profile =
+    (db.profile?.value as Profile) ||
+    (account
+      ? {
+          ...initial,
+          name: (account.name.trim() || account.email.split('@')[0] || 'bạn').slice(0, 20).trim(),
+        }
+      : initial)
   const plan = planFor(db, day, profile)
   const topic = topicById(plan.topicId)
   const activities = routine(db, day, plan)
@@ -219,6 +228,7 @@ export function App() {
   }
   function go(index: number) {
     player.cancel()
+    setUnsavedNotes(false)
     setTab(index)
     setModal(null)
     setActivity(null)
@@ -314,7 +324,7 @@ export function App() {
               </button>
             ))}
           </nav>
-          <div className="account">
+          <div className={'account' + (onPages && !account ? ' guest' : '')}>
             <button
               className="icon"
               aria-label="Cài đặt"
@@ -323,9 +333,18 @@ export function App() {
             >
               <Settings2 size={21} />
             </button>
-            <button onClick={() => setModal('profile')} className="avatar" aria-label="Hồ sơ học tập">
-              {profile.name[0]?.toUpperCase()}
-            </button>
+            {onPages && !account ? (
+              <GoogleLogin warnOnSwitch={busy || unsavedNotes} />
+            ) : (
+              <button
+                onClick={() => setModal('profile')}
+                className="avatar"
+                aria-label="Hồ sơ học tập"
+                title={account?.email || profile.name}
+              >
+                {profile.name[0]?.toUpperCase()}
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -470,6 +489,7 @@ export function App() {
           <Progress
             day={day}
             profile={profile}
+            onUnsavedNotes={setUnsavedNotes}
             talk={openTalk}
             review={() => start('review')}
             player={player}
@@ -478,7 +498,7 @@ export function App() {
       </main>
       {modal === 'profile' && (
         <Modal title="Cài đặt" close={() => setModal(null)}>
-          <Settings profile={profile} save={saveProfile} />
+          <Settings profile={profile} save={saveProfile} warnOnSwitch={busy || unsavedNotes} />
         </Modal>
       )}
       {modal === 'topics' && (

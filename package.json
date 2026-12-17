@@ -16,6 +16,7 @@
     "@fontsource-variable/manrope": "^5.2.0",
     "@huggingface/transformers": "^3.8.1",
     "@ricky0123/vad-web": "^0.0.30",
+    "firebase": "13.5.1",
     "jose": "^6.1.0",
     "kokoro-js": "^1.2.1",
     "lucide-react": "^0.577.0",
