@@ -16,6 +16,7 @@ import {
   Headphones,
   House,
   Mic,
+  MoonStar,
   NotebookPen,
   Play,
   RefreshCcw,
@@ -52,6 +53,7 @@ import {
 } from './data'
 import { useBook, askAI, put, getBook, releaseEngine, onPages } from './store'
 import { GoogleLogin } from './Account'
+import { ThemeToggle } from './ThemeToggle'
 import { useVoice } from './voice'
 import { Settings, Practice, Progress, WordCard } from './Panels'
 import { Talk, type TalkSetup } from './Talk'
@@ -325,6 +327,7 @@ export function App() {
             ))}
           </nav>
           <div className={'account' + (onPages && !account ? ' guest' : '')}>
+            <ThemeToggle />
             <button
               className="icon"
               aria-label="Cài đặt"
@@ -359,7 +362,8 @@ export function App() {
                   {nowText[0].toUpperCase() + nowText.slice(1)}
                 </p>
                 <h1>
-                  Chào buổi {greeting}, {profile.name}! <Sun className="sun" size={30} />
+                  Chào buổi {greeting}, {profile.name}! <Sun className="sun" aria-hidden size={30} />
+                  <MoonStar className="night-moon" aria-hidden size={29} />
                 </h1>
               </div>
               <div className="tools">
