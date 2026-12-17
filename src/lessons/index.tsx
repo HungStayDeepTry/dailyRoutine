@@ -24,13 +24,12 @@ type LessonProps = {
   localOnly?: boolean
   topic: Topic
   level: Level
-  kind: 'listening' | 'reading' | 'writing' | 'review'
+  kind: 'listening' | 'reading' | 'writing'
   minutes: number
   speak: (text: string) => void
   cancel: () => void
   ask: (prompt: string) => Promise<string>
   onDone: (result: LessonResult) => void
-  due: Phrase[]
   draft: string
   onDraft: (text: string) => void
 }
@@ -42,7 +41,6 @@ const activityNames = {
   listening: 'Nghe hiểu',
   reading: 'Đọc hiểu',
   writing: 'Luyện viết',
-  review: 'Ôn cụm từ',
 }
 
 export function Lesson(props: LessonProps) {
@@ -71,46 +69,50 @@ function Session(props: ActivityProps) {
     speak(text)
   }
   const activity = { ...props, speak: play, onDone: finish }
-  const hasDue = kind === 'review' && props.due.length > 0
 
   return (
     <div className="lesson-content">
       <div className="lesson-meta">
         {activityNames[kind]} <span>·</span> {level} <Clock3 size={14} /> {minutes} phút
       </div>
-      <h2>{hasDue ? 'Đến lúc ôn lại' : topic.title}</h2>
-      {kind === 'review' && <Review {...activity} />}
+      <h2>{topic.title}</h2>
       {kind === 'writing' && <Writing {...activity} />}
       {(kind === 'reading' || kind === 'listening') && <Comprehension {...activity} />}
-      {kind !== 'review' && (
-        <details className="lesson-glossary">
-          <summary>Cụm từ hữu ích {saved.length > 0 && '· Đã chọn ' + saved.length}</summary>
-          {stage.phrases.map((phrase) => (
-            <div className="lesson-phrase" key={phrase.en}>
-              <button aria-label={'Nghe ' + phrase.en} onClick={() => play(phrase.en)}>
-                <Volume2 size={18} />
-              </button>
-              <div>
-                <strong lang="en">{phrase.en}</strong>
-                <span>{phrase.vi}</span>
-              </div>
-              <button
-                aria-label={'Thêm vào ôn tập: ' + phrase.en}
-                aria-pressed={saved.some((item) => item.en === phrase.en)}
-                onClick={() => togglePhrase(phrase)}
-              >
-                <Bookmark size={18} />
-              </button>
+      <details className="lesson-glossary">
+        <summary>Cụm từ hữu ích {saved.length > 0 && '· Đã chọn ' + saved.length}</summary>
+        {stage.phrases.map((phrase) => (
+          <div className="lesson-phrase" key={phrase.en}>
+            <button aria-label={'Nghe ' + phrase.en} onClick={() => play(phrase.en)}>
+              <Volume2 size={18} />
+            </button>
+            <div>
+              <strong lang="en">{phrase.en}</strong>
+              <span>{phrase.vi}</span>
             </div>
-          ))}
-          <small>Hoàn thành bài để đưa các cụm đã đánh dấu vào lượt ôn ngày mai.</small>
-        </details>
-      )}
+            <button
+              aria-label={'Thêm vào ôn tập: ' + phrase.en}
+              aria-pressed={saved.some((item) => item.en === phrase.en)}
+              onClick={() => togglePhrase(phrase)}
+            >
+              <Bookmark size={18} />
+            </button>
+          </div>
+        ))}
+        <small>Hoàn thành bài để đưa các cụm đã đánh dấu vào lượt ôn ngày mai.</small>
+      </details>
     </div>
   )
 }
 
-function Coach({ ask, prompt, label }: { ask: LessonProps['ask']; prompt: string; label: string }) {
+export function Coach({
+  ask,
+  prompt,
+  label,
+}: {
+  ask: LessonProps['ask']
+  prompt: string
+  label: string
+}) {
   const [busy, setBusy] = useState(false)
   const [reply, setReply] = useState('')
   const [error, setError] = useState('')
@@ -145,75 +147,6 @@ function Coach({ ask, prompt, label }: { ask: LessonProps['ask']; prompt: string
       )}
       {error && <p role="alert">{error}</p>}
     </div>
-  )
-}
-
-function Review({ stage, due, minutes, speak, onDone, ask }: ActivityProps) {
-  const [cards] = useState(() => (due.length ? due.slice(0, Math.max(1, minutes * 2)) : stage.phrases))
-  const [rated, setRated] = useState<ReviewItem[]>([])
-  const [revealed, setRevealed] = useState(false)
-  const card = cards[rated.length]
-  const ratings = [
-    { label: 'Chưa nhớ', days: 1 },
-    { label: 'Cần nghĩ', days: 3 },
-    { label: 'Nhớ ngay', days: 7 },
-  ]
-
-  function rate(days: number) {
-    const updated = [...rated, { ...card, days }]
-    if (updated.length === cards.length) {
-      onDone({ note: 'Đã ôn ' + updated.length + ' cụm từ', review: updated })
-    } else {
-      setRated(updated)
-      setRevealed(false)
-    }
-  }
-
-  return (
-    <>
-      <p>
-        {due.length
-          ? 'Nhớ lại cách nói bằng tiếng Anh rồi mở đáp án.'
-          : 'Bắt đầu với những cụm từ của chủ đề hôm nay.'}
-      </p>
-      <div className="lesson-card">
-        <small>
-          {rated.length + 1} / {cards.length}
-        </small>
-        <h3>{card.vi}</h3>
-        {revealed && (
-          <button className="lesson-link" lang="en" onClick={() => speak(card.en)}>
-            <Volume2 size={20} /> {card.en}
-          </button>
-        )}
-      </div>
-      {revealed ? (
-        <>
-          <p>Lần tới bạn muốn ôn cụm này sau bao lâu?</p>
-          <div className="lesson-ratings">
-            {ratings.map(({ label, days }) => (
-              <button key={days} onClick={() => rate(days)}>
-                {label}
-                <small>{days} ngày</small>
-              </button>
-            ))}
-          </div>
-          <Coach
-            ask={ask}
-            label="Nhờ AI đặt câu ví dụ"
-            prompt={
-              'Give two natural English examples using “' +
-              card.en +
-              '” and translate them into Vietnamese.'
-            }
-          />
-        </>
-      ) : (
-        <button className="lesson-primary" onClick={() => setRevealed(true)}>
-          Xem đáp án <ArrowRight size={17} />
-        </button>
-      )}
-    </>
   )
 }
 

@@ -1,5 +1,4 @@
-import type { Level, Topic } from './lessons'
-import { topics } from './lessons'
+import { topics, type Level, type Topic } from './lessons/curriculum'
 
 export type Kind = 'review' | 'listening' | 'speaking' | 'reading' | 'writing'
 export type Phase = 'work' | 'break'
@@ -63,7 +62,8 @@ export type Conversation = {
   summary?: string
   demo?: boolean
 }
-export type Card = { en: string; vi: string; due: string }
+// Calendar dates keep older notebooks compatible. Only short retries need a precise timestamp.
+export type Card = { en: string; vi: string; due: string; dueAt?: number; interval?: number }
 export type Entry = Result & { day: string; kind: Kind; topicId: string; duration: number }
 export type RecordValue = Profile | Plan | Entry | Card | Conversation | string | number | null
 export type Notebook = Record<string, { value: RecordValue; at: number }>
@@ -100,10 +100,17 @@ export const topicById = (id: string): Topic => topics.find((t) => t.id === id) 
 export const cardKey = (english: string) => 'card/' + english.trim().toLowerCase()
 export const completionKey = (day: string, topicId: string, kind: Kind) =>
   'done/' + day + '/' + topicId + '/' + kind
-export const cardsDue = (db: Notebook, day: string) =>
+export const cardsDue = (db: Notebook, day: string, now = Date.now()) =>
   list<Card>(db, 'card')
-    .filter((c) => c.due <= day)
-    .sort((a, b) => a.due.localeCompare(b.due))
+    .filter((c) => (c.dueAt ? c.dueAt <= now : c.due <= day))
+    .sort((a, b) => a.due.localeCompare(b.due) || (a.dueAt ?? 0) - (b.dueAt ?? 0))
+
+export function reviewTime(card: Card) {
+  if (!card.dueAt) return 'Ôn ngày ' + prettyDate(card.due)
+  const date = new Date(card.dueAt)
+  const time = date.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+  return 'Ôn lúc ' + time + (dateKey(date) === dateKey() ? '' : ' · ' + prettyDate(dateKey(date)))
+}
 
 // A topic can span several dates or be paused while another topic is active.
 // Count only its current run. Older notebooks may lack an explicit finish record.

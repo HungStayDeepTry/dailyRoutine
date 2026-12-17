@@ -19,7 +19,7 @@ import { Modal, Week } from './App'
 import { AccountPanel } from './Account'
 import {
   cardKey,
-  cardsDue,
+  reviewTime,
   dateKey,
   dayDate,
   durationText,
@@ -476,6 +476,7 @@ export function Progress({
   profile,
   onUnsavedNotes,
   talk,
+  due,
   review,
   player,
 }: {
@@ -483,6 +484,7 @@ export function Progress({
   profile: Profile
   onUnsavedNotes: (dirty: boolean) => void
   talk: Launch
+  due: Card[]
   review: () => void
   player: Player
 }) {
@@ -495,7 +497,6 @@ export function Progress({
   const entries = list<Entry>(db, 'done')
   const chats = list<Conversation>(db, 'chat')
   const cards = list<Card>(db, 'card')
-  const due = cardsDue(db, day)
   return (
     <>
       <LearningStats day={day} profile={profile} />
@@ -545,23 +546,21 @@ export function Progress({
         )}
         {page === 2 && (
           <>
-            {due.length ? (
+            {cards.length ? (
               <button className="primary" onClick={review}>
-                Ôn {due.length} mục đến hạn
+                {due.length
+                  ? 'Ôn ' + due.length + ' thẻ đến hạn'
+                  : 'Luyện thêm · ' + cards.length + ' thẻ'}
               </button>
             ) : (
-              <p>
-                {cards.length
-                  ? 'Đã ôn hết các mục đến hạn.'
-                  : 'Bấm biểu tượng lưu trong bài học để thêm cụm từ.'}
-              </p>
+              <p>Bấm biểu tượng lưu trong bài học để thêm cụm từ.</p>
             )}
             {cards.map((c) => (
               <div className="row record" key={c.en}>
                 <span className="grow pre">
                   <b>{c.en}</b>
                   <p>{c.vi}</p>
-                  <small>Ôn ngày {prettyDate(c.due)}</small>
+                  <small>{due.includes(c) ? 'Đến hạn ôn' : reviewTime(c)}</small>
                 </span>
                 <button
                   className="icon"
