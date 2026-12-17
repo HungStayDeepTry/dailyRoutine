@@ -1,5 +1,5 @@
 import { Moon, Sun } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 
 // This is a device preference. Keep it separate from the user's synced notebook.
 const key = 'daily-english.theme'
@@ -28,7 +28,7 @@ export function ThemeToggle() {
     }
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
     if (meta) meta.content = dark ? '#0b1418' : '#f7f8f4'
@@ -40,6 +40,13 @@ export function ThemeToggle() {
       localStorage.setItem(key, dark ? 'light' : 'dark')
     } catch {
       // The toggle remains usable even without persistence.
+    }
+
+    const stage = document.getElementById('stage')
+    if (stage) {
+      stage.classList.remove('puff')
+      void stage.offsetWidth // Restart even when the previous animation is still running.
+      stage.classList.add('puff')
     }
   }
 
