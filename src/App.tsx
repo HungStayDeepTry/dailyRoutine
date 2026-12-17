@@ -50,7 +50,7 @@ import {
   type Conversation,
   type RecordValue,
 } from './data'
-import { useBook, askAI, put, getBook } from './store'
+import { useBook, askAI, put, getBook, releaseEngine } from './store'
 import { useVoice } from './voice'
 import { Settings, Practice, Progress, WordCard } from './Panels'
 import { Talk, type TalkSetup } from './Talk'
@@ -165,7 +165,7 @@ function memoryText(db: ReturnType<typeof getBook>) {
 }
 
 export function App() {
-  const { db, notice, status } = useBook()
+  const { db, notice, status, local } = useBook()
   const [day, setDay] = useState(dateKey())
   const [tab, setTab] = useState(0)
   const [modal, setModal] = useState<'profile' | 'intensity' | 'topics' | null>(null)
@@ -387,7 +387,13 @@ export function App() {
               <section className="buddy">
                 <Orb />
                 <h2>Trò chuyện với AI</h2>
-                <p>Luyện nói tự do cùng bạn đồng hành</p>
+                <p>
+                  {status.ready || local.ready
+                    ? 'Luyện nói tự do cùng bạn đồng hành'
+                    : local.loading
+                      ? local.label
+                      : 'AI tự tải khi vào học · Lần đầu khoảng 390 MB'}
+                </p>
                 <button onClick={() => openTalk()} className="primary">
                   <Mic size={17} />
                   Bắt đầu trò chuyện
@@ -518,7 +524,14 @@ export function App() {
       )}
       {activity && (
         <Modal title={labels[activity]} close={() => setActivity(null)}>
+          {local.loading && !status.ready && (
+            <div className="model-note">
+              <span>{local.label}</span>
+              <button onClick={releaseEngine}>Hủy tải</button>
+            </div>
+          )}
           <Lesson
+            localOnly={!status.ready}
             topic={topic}
             level={plan.level}
             kind={activity}

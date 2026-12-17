@@ -1,62 +1,74 @@
 import type { ChatRequest } from '../store'
 import type { Command, Reply } from './chat.worker'
 
-export type LocalState = { enabled: boolean; loading: boolean; ready: boolean; label: string }
+export type LocalState = { loading: boolean; ready: boolean; label: string; error?: string }
 export const idle: LocalState = {
-  enabled: false,
   loading: false,
   ready: false,
-  label: 'SmolLM2 · Tiếng Anh · tải khoảng 390 MB',
+  label: 'AI tự khởi động khi cần. Lần đầu tải khoảng 390 MB.',
 }
 
-let engine: Worker | undefined
-let lifetime = new AbortController()
-let sequence = 0
-let timeout: number
+type Engine = {
+  worker: Worker
+  ready: Promise<void>
+  session: AbortSignal
+  stop: (error?: Error) => void
+}
 
-// Do not create a worker or request model files before an explicit user action.
-export function toggleEngine(change: (state: LocalState) => void) {
-  function stop(label = idle.label) {
-    window.clearTimeout(timeout)
-    lifetime.abort()
-    engine?.terminate()
-    engine = undefined
-    change({ ...idle, label })
+let engine: Engine | undefined
+let sequence = 0
+const loadError = 'Chưa khởi động được AI. Kiểm tra mạng và bộ nhớ rồi thử lại.'
+
+export function releaseEngine() {
+  engine?.stop()
+}
+
+// Warmup and the first request share the same worker, even across view changes.
+export function prepareEngine(change: (state: LocalState) => void): Promise<void> {
+  if (engine) return engine.ready
+  let worker: Worker
+  try {
+    worker = new Worker(new URL('./chat.worker.ts', import.meta.url), { type: 'module' })
+  } catch {
+    change({ ...idle, label: loadError, error: loadError })
+    return Promise.reject(new Error(loadError))
   }
-  if (engine) return stop()
+  const lifetime = new AbortController()
+  const session = lifetime.signal
+  let timeout: number
+  function stop(error?: Error) {
+    if (session.aborted) return
+    window.clearTimeout(timeout)
+    engine = undefined
+    lifetime.abort(error ?? new DOMException('Đã dừng AI.', 'AbortError'))
+    worker.terminate()
+    change(error ? { ...idle, label: error.message, error: error.message } : idle)
+  }
   function failed() {
-    stop('Chưa mở được SmolLM2. Kiểm tra mạng và bộ nhớ rồi thử lại (khoảng 390 MB).')
+    stop(new Error(loadError))
   }
   function loading(label: string) {
     window.clearTimeout(timeout)
     timeout = window.setTimeout(failed, 180_000)
-    change({ enabled: true, loading: true, ready: false, label })
+    change({ loading: true, ready: false, label })
   }
-  lifetime = new AbortController()
-  try {
-    const worker = new Worker(new URL('./chat.worker.ts', import.meta.url), { type: 'module' })
-    engine = worker
-    loading('Đang chuẩn bị SmolLM2…')
-    worker.onerror = worker.onmessageerror = () => {
-      if (engine === worker) failed()
-    }
+  const ready = new Promise<void>((resolve, reject) => {
+    session.addEventListener('abort', () => reject(session.reason), { once: true })
+    worker.onerror = worker.onmessageerror = failed
     worker.onmessage = ({ data }: MessageEvent<Reply>) => {
-      if (engine !== worker) return
+      if (session.aborted) return
       if (data.type === 'progress') loading(data.label)
       if (data.type === 'loadError') failed()
       if (data.type === 'ready') {
         window.clearTimeout(timeout)
-        change({
-          enabled: true,
-          loading: false,
-          ready: true,
-          label: 'SmolLM2 · Sẵn sàng trò chuyện bằng tiếng Anh',
-        })
+        resolve()
+        change({ loading: false, ready: true, label: 'AI sẵn sàng trò chuyện bằng tiếng Anh.' })
       }
     }
-  } catch {
-    failed()
-  }
+  })
+  engine = { worker, ready, session, stop }
+  loading('Đang chuẩn bị AI · Lần đầu tải khoảng 390 MB')
+  return ready
 }
 
 export async function askLocal(
@@ -66,16 +78,12 @@ export async function askLocal(
 ) {
   if (request.image)
     throw Error('AI trên máy chỉ đọc văn bản. Hãy dán chữ hoặc chọn đoạn văn trong PDF.')
-  if (!engine) throw Error('Bật AI trên máy trong phần Cài đặt để trò chuyện.')
-  const worker = engine
-  const session = lifetime.signal
+  if (!engine) throw Error(loadError)
+  const { worker, ready, session } = engine
   const id = ++sequence
   return new Promise<string>((resolve, reject) => {
     let text = ''
-    const timer = window.setTimeout(
-      () => cancel(new Error('Máy phản hồi chậm. Hãy thử một câu ngắn hơn.')),
-      120_000,
-    )
+    let timer: number | undefined
     function cleanup() {
       window.clearTimeout(timer)
       worker.removeEventListener('message', receive)
@@ -84,11 +92,12 @@ export async function askLocal(
     }
     function cancel(reason: Error) {
       cleanup()
-      worker.postMessage({ id, cancel: true } satisfies Command)
+      if (timer !== undefined && !session.aborted)
+        worker.postMessage({ id, cancel: true } satisfies Command)
       reject(reason)
     }
     function abort() {
-      cancel(new DOMException('Đã dừng phản hồi.', 'AbortError'))
+      cancel(session.reason ?? new DOMException('Đã dừng phản hồi.', 'AbortError'))
     }
     function receive({ data }: MessageEvent<Reply>) {
       if (!('id' in data) || data.id !== id) return
@@ -104,7 +113,17 @@ export async function askLocal(
     if (signal?.aborted) return abort()
     signal?.addEventListener('abort', abort, { once: true })
     session.addEventListener('abort', abort, { once: true })
-    worker.addEventListener('message', receive)
-    worker.postMessage({ id, request } satisfies Command)
+    // A cancelled turn must never reach the worker after a slow first download.
+    ready
+      .then(() => {
+        if (signal?.aborted || session.aborted) return
+        timer = window.setTimeout(
+          () => cancel(new Error('Máy phản hồi chậm. Hãy thử một câu ngắn hơn.')),
+          120_000,
+        )
+        worker.addEventListener('message', receive)
+        worker.postMessage({ id, request } satisfies Command)
+      })
+      .catch(cancel)
   })
 }
