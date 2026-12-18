@@ -247,6 +247,10 @@ export function WordCard({
   )
 }
 
+function searchText(text: string) {
+  return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd').trim().replace(/\s+/g, ' ')
+}
+
 export function Practice({
   chosen,
   select,
@@ -262,10 +266,11 @@ export function Practice({
   const [category, setCategory] = useState('Tất cả')
   const [detail, show] = useState<Topic>()
   const categories = ['Tất cả', ...new Set(topics.map((t) => t.category))]
+  const term = searchText(query)
   const shown = topics.filter(
     (t) =>
       (category === 'Tất cả' || t.category === category) &&
-      (t.title + ' ' + t.description).toLowerCase().includes(query.trim().toLowerCase()),
+      searchText([t.title, t.description, t.category, t.goal].join(' ')).includes(term),
   )
   return (
     <>
@@ -273,7 +278,7 @@ export function Practice({
         <h1>Thư viện luyện tập</h1>
         <label className="search">
           <Search size={18} />
-          <input placeholder="Tìm chủ đề" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input aria-label="Tìm chủ đề" placeholder="Tìm chủ đề" maxLength={120} value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
       </div>
       <div className="filters">
@@ -339,9 +344,11 @@ function LearningStats({ day, profile }: { day: string; profile: Profile }) {
   const after = dateKey(dayDate(day), 1 - span)
   const entries = list<Entry>(db, 'done').filter((e) => e.day >= after && e.day <= day)
   const chats = list<Conversation>(db, 'chat').filter((c) => c.date >= after && c.date <= day)
-  const user = chats.flatMap((c) => c.messages).filter((m) => m.role === 'user' && !m.feedback)
+  const user = chats
+    .flatMap((c) => c.messages.slice(c.contextCount ?? 0))
+    .filter((m) => m.role === 'user' && !m.feedback)
   const audio = user.filter((m) => m.spoken)
-  const reactions = audio.filter((m) => m.reaction)
+  const reactions = audio.filter((m) => m.reaction !== undefined)
   const scored = entries.filter((e) => e.score !== undefined)
   const learned = entries.reduce((total, e) => total + e.duration, 0)
   const full = learned + chats.reduce((n, c) => n + ((db['time/' + c.id]?.value as number) || 0), 0)
@@ -360,7 +367,16 @@ function LearningStats({ day, profile }: { day: string; profile: Profile }) {
     ],
   ] as const
   const reportKey = 'report/' + day
+  const reportJob = useRef<AbortController | null>(null)
+  useEffect(() => () => reportJob.current?.abort(), [span, day])
   async function report() {
+    if (reportJob.current) {
+      reportJob.current.abort()
+      return
+    }
+    const controller = new AbortController()
+    const { signal } = controller
+    reportJob.current = controller
     setPending(true)
     setError('')
     try {
@@ -396,7 +412,8 @@ function LearningStats({ day, profile }: { day: string; profile: Profile }) {
                 'Ask me one short question in English about ' + topic + '. Return only the question.',
             },
           ],
-        })
+        }, signal)
+        if (signal.aborted) return
         const question = reply.match(/[^.!?\n]{4,175}\?/)?.[0].trim()
         const prompt = question || 'What would you say in this situation?'
         put({
@@ -420,18 +437,18 @@ function LearningStats({ day, profile }: { day: string; profile: Profile }) {
         minutes: Math.floor(full / 60),
         contributions: user.length,
       })
-      put({
-        [reportKey]: await askAI({
-          level: profile.level,
-          mode: 'report',
-          topic: 'Weekly review',
-          memory: '',
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      })
+      const response = await askAI({
+        level: profile.level,
+        mode: 'report',
+        topic: 'Weekly review',
+        memory: '',
+        messages: [{ role: 'user', content: prompt }],
+      }, signal)
+      if (!signal.aborted) put({ [reportKey]: response })
     } catch (e) {
-      setError((e as Error).message)
+      if (!signal.aborted) setError((e as Error).message)
     } finally {
+      reportJob.current = null
       setPending(false)
     }
   }
@@ -476,11 +493,13 @@ function LearningStats({ day, profile }: { day: string; profile: Profile }) {
           </p>
           <button
             className="text-link"
-            disabled={pending || span !== 7 || (!entries.length && !user.length)}
+            disabled={!pending && (span !== 7 || (!entries.length && !user.length))}
             onClick={report}
           >
             <Sparkles size={16} />
-            {pending ? (local.loading ? local.label : 'Đang tổng hợp…') : 'Tạo nhận xét với AI'}
+            {pending
+              ? (local.loading ? local.label : 'Đang tổng hợp…') + ' · Hủy'
+              : 'Tạo nhận xét với AI'}
           </button>
           {(span !== 7 || (!entries.length && !user.length)) && (
             <small>
@@ -497,7 +516,8 @@ function LearningStats({ day, profile }: { day: string; profile: Profile }) {
 export function Progress({
   day,
   profile,
-  onUnsavedNotes,
+  noteDraft,
+  setNotes,
   talk,
   due,
   review,
@@ -506,7 +526,8 @@ export function Progress({
 }: {
   day: string
   profile: Profile
-  onUnsavedNotes: (dirty: boolean) => void
+  noteDraft: string | null
+  setNotes: (draft: string | null) => void
   talk: Launch
   due: Card[]
   review: () => void
@@ -516,7 +537,6 @@ export function Progress({
   const { db } = useBook()
   const [page, setPage] = useState(0)
   const [detail, show] = useState<Conversation>()
-  const [noteDraft, setNotes] = useState<string | null>(null)
   const notes = noteDraft ?? String(db.memory?.value || '')
   const [saved, setSaved] = useState(false)
   const entries = list<Entry>(db, 'done')
@@ -572,9 +592,10 @@ export function Progress({
         {page === 0 &&
           (entries.length ? (
             entries.map((e) => (
-              <div className="record" key={[e.day, e.topicId, e.kind].join('/')}>
+              <div className="record" key={[e.day, e.topicId, e.kind, e.level].join('/')}>
                 <small>
                   {prettyDate(e.day)} · {durationText(e.duration)}{' '}
+                  {e.level && ' · ' + e.level}
                   {e.score !== undefined ? ' · ' + e.score + '%' : ''}
                 </small>
                 <b>
@@ -660,7 +681,6 @@ export function Progress({
                 value={notes}
                 onChange={(e) => {
                   setNotes(e.target.value)
-                  onUnsavedNotes(e.target.value !== (db.memory?.value || ''))
                   setSaved(false)
                 }}
               />
@@ -670,7 +690,6 @@ export function Progress({
               onClick={() => {
                 put({ memory: notes.trim() })
                 setNotes(null)
-                onUnsavedNotes(false)
                 setSaved(true)
               }}
             >
@@ -714,7 +733,7 @@ export function Progress({
               className="pill"
               onClick={() => {
                 if (window.confirm('Xóa hội thoại và bản tóm tắt này?')) {
-                  put({ ['chat/' + detail.id]: null })
+                  put({ ['chat/' + detail.id]: null, ['time/' + detail.id]: null })
                   show(undefined)
                 }
               }}

@@ -48,6 +48,7 @@ import {
   type Card,
   type Intensity,
   type Kind,
+  type Plan,
   type Profile,
   type Result,
   type Conversation,
@@ -179,7 +180,10 @@ export function App() {
   const [activity, setActivity] = useState<Exclude<Kind, 'speaking'> | null>(null)
   const [talk, setTalk] = useState<TalkSetup>({ mode: modes[0], topic: '' })
   const [toast, setToast] = useState('')
-  const [unsavedNotes, setUnsavedNotes] = useState(false)
+  // A draft survives section navigation but is never used as AI context before Save.
+  const [noteDraft, setNoteDraft] = useState<string | null>(null)
+  const unsavedNotes = noteDraft !== null && noteDraft !== (db.memory?.value || '')
+  const [lessonPlan, setLessonPlan] = useState<Plan | null>(null)
   const profile =
     (db.profile?.value as Profile) ||
     (account
@@ -188,7 +192,9 @@ export function App() {
           name: (account.name.trim() || account.email.split('@')[0] || 'bạn').slice(0, 20).trim(),
         }
       : initial)
-  const plan = planFor(db, day, profile)
+  const today = planFor(db, day, profile)
+  // Sync or settings changes must not silently move a running lesson to a different topic.
+  const plan = lessonPlan ?? today
   const topic = topicById(plan.topicId)
   const activities = routine(db, day, plan)
   const next = activities.find((a) => !a.done)
@@ -233,7 +239,11 @@ export function App() {
       else if (!startTime.current) startTime.current = Date.now()
     }
     document.addEventListener('visibilitychange', onVisibility)
-    return () => document.removeEventListener('visibilitychange', onVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      // The day or a short review deadline may have changed during the lesson.
+      setClock(Date.now())
+    }
   }, [busy])
 
   function startClock() {
@@ -242,7 +252,7 @@ export function App() {
   }
   function go(index: number) {
     player.cancel()
-    setUnsavedNotes(false)
+    setLessonPlan(null)
     setTab(index)
     setModal(null)
     setActivity(null)
@@ -262,19 +272,24 @@ export function App() {
       player.cancel()
       setActivity(kind)
     }
+    setLessonPlan(plan)
+  }
+  function closeLesson() {
+    setActivity(null)
+    setLessonPlan(null)
   }
   function finish(kind: Kind, result: Result) {
     const seconds = Math.max(
       1,
       Math.round((duration.current + (startTime.current ? Date.now() - startTime.current : 0)) / 1000),
     )
-    const doneKey = completionKey(day, topic.id, kind)
+    const doneKey = completionKey(db, day, plan, kind)
     const old = db[doneKey]?.value as Entry | undefined
     const changes: Record<string, RecordValue> = {
-      ['plan/' + day]: plan,
       [doneKey]: {
         day,
         kind,
+        level: plan.level,
         topicId: topic.id,
         note: result.note,
         score: result.score,
@@ -288,7 +303,8 @@ export function App() {
         changes[key] = { en: card.en, vi: card.vi, due: dateKey(dayDate(day), card.days) }
     }
     const complete = activities.every((a) => a.done || a.kind === kind)
-    if (complete) changes['finished/' + day + '/' + topic.id] = 1
+    if (kind === 'writing') changes[key] = null
+    if (complete) changes[completionKey(db, day, plan)] = 1
     put(changes)
     if (kind === 'review') return
     setToast(complete ? 'Đã hoàn thành bài học hôm nay!' : 'Đã hoàn thành · ' + labels[kind])
@@ -305,22 +321,23 @@ export function App() {
     put({
       profile: updated,
       ['plan/' + day]: {
-        ...plan,
+        ...today,
+        ...(today.level !== updated.level && { legacyLevel: today.legacyLevel ?? today.level }),
         phase: updated.phase,
         level: updated.level,
-        intensity: defaultsUpdated ? updated.defaults[updated.phase] : plan.intensity,
+        intensity: defaultsUpdated ? updated.defaults[updated.phase] : today.intensity,
       },
     })
     setModal(null)
   }
-  const askForExercise = (prompt: string) =>
+  const askForExercise = (prompt: string, signal?: AbortSignal) =>
     askAI({
       topic: topic.title,
       level: plan.level,
       messages: [{ role: 'user', content: prompt }],
       memory,
       mode: 'exercise',
-    })
+    }, signal)
   const now = dayDate(day)
   const hour = new Date().getHours()
   const greeting = hour < 11 ? 'sáng' : hour < 14 ? 'trưa' : hour < 18 ? 'chiều' : 'tối'
@@ -508,6 +525,7 @@ export function App() {
         )}
         {tab === 1 && (
           <Talk
+            settingsOpen={modal === 'profile'}
             profile={profile}
             initial={talk}
             memory={memory}
@@ -527,7 +545,8 @@ export function App() {
           <Progress
             day={day}
             profile={profile}
-            onUnsavedNotes={setUnsavedNotes}
+            noteDraft={noteDraft}
+            setNotes={setNoteDraft}
             talk={openTalk}
             due={due}
             review={() => start('review')}
@@ -585,7 +604,7 @@ export function App() {
         </Modal>
       )}
       {activity && (
-        <Modal title={labels[activity]} close={() => setActivity(null)}>
+        <Modal title={labels[activity]} close={closeLesson}>
           {local.loading && !status.ready && (
             <div className="model-note">
               <span>{local.label}</span>
@@ -594,6 +613,7 @@ export function App() {
           )}
           {activity === 'review' ? (
             <Review
+              localOnly={!status.ready}
               db={db}
               due={due}
               topic={topic}
@@ -603,7 +623,7 @@ export function App() {
               ask={askForExercise}
               save={(card) => put({ [cardKey(card.en)]: card })}
               complete={(note) => finish('review', { note })}
-              close={() => setActivity(null)}
+              close={closeLesson}
             />
           ) : (
             <Lesson

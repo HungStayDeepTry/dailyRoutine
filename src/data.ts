@@ -39,7 +39,14 @@ export type Profile = {
   speed: number
   voice?: 'heart' | 'device'
 }
-export type Plan = { topicId: string; phase: Phase; intensity: Intensity; level: Level }
+export type Plan = {
+  topicId: string
+  phase: Phase
+  intensity: Intensity
+  level: Level
+  // Older notebooks stored one level on the daily plan, not on each result.
+  legacyLevel?: Level
+}
 export type Result = {
   note: string
   score?: number
@@ -59,12 +66,13 @@ export type Conversation = {
   topic: string
   mode: string
   messages: Message[]
+  contextCount?: number
   summary?: string
   demo?: boolean
 }
 // Calendar dates keep older notebooks compatible. Only short retries need a precise timestamp.
 export type Card = { en: string; vi: string; due: string; dueAt?: number; interval?: number }
-export type Entry = Result & { day: string; kind: Kind; topicId: string; duration: number }
+export type Entry = Result & { day: string; kind: Kind; topicId: string; duration: number; level?: Level }
 export type RecordValue = Profile | Plan | Entry | Card | Conversation | string | number | null
 export type Notebook = Record<string, { value: RecordValue; at: number }>
 export const initial: Profile = {
@@ -98,8 +106,17 @@ export const durationText = (seconds: number) =>
   [Math.floor(seconds / 60), Math.floor(seconds % 60)].map((n) => String(n).padStart(2, '0')).join(':')
 export const topicById = (id: string): Topic => topics.find((t) => t.id === id) ?? topics[0]
 export const cardKey = (english: string) => 'card/' + english.trim().toLowerCase()
-export const completionKey = (day: string, topicId: string, kind: Kind) =>
-  'done/' + day + '/' + topicId + '/' + kind
+// Reuse a legacy key only for the level it originally belonged to. New
+// completions can coexist on the same calendar day across all three levels.
+export function completionKey(db: Notebook, day: string, plan: Plan, kind?: Kind) {
+  const key = (kind ? 'done/' : 'finished/') + day + '/' + plan.topicId + (kind ? '/' + kind : '')
+  const scoped = key + '/' + plan.level
+  if (db[scoped]?.value || !db[key]?.value) return scoped
+  const prior = db['plan/' + day]?.value as Plan | undefined
+  const legacy = db[key]?.value
+  const level = (kind ? (legacy as Entry).level : undefined) ?? prior?.legacyLevel ?? prior?.level
+  return !level || plan.level === level ? key : scoped
+}
 export const cardsDue = (db: Notebook, day: string, now = Date.now()) =>
   list<Card>(db, 'card')
     .filter((c) => (c.dueAt ? c.dueAt <= now : c.due <= day))
@@ -123,15 +140,13 @@ function completedKinds(db: Notebook, day: string, plan: Plan) {
   }
   const completed = new Set<Kind>()
   for (const date of Array.from(dates).sort()) {
-    const prior = db['plan/' + date]?.value as Plan | undefined
-    if (prior && prior.level !== plan.level) continue
-    if (db['finished/' + date + '/' + plan.topicId]?.value) {
+    if (db[completionKey(db, date, plan)]?.value) {
       if (date === day) return new Set(kinds)
       completed.clear()
       continue
     }
     for (const kind of kinds) {
-      if (db[completionKey(date, plan.topicId, kind)]?.value) completed.add(kind)
+      if (db[completionKey(db, date, plan, kind)]?.value) completed.add(kind)
     }
     if (date < day && completed.size === kinds.length) completed.clear()
   }
