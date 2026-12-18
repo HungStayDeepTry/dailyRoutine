@@ -27,7 +27,7 @@ import {
   Sun,
   X,
 } from 'lucide-react'
-import { Lesson, topics } from './lessons'
+import { Lesson } from './lessons'
 import { Review } from './lessons/Review'
 import {
   initial,
@@ -58,7 +58,7 @@ import { useBook, askAI, put, getBook, releaseEngine, onPages } from './store'
 import { GoogleLogin } from './Account'
 import { ThemeToggle } from './ThemeToggle'
 import { useVoice } from './voice'
-import { Settings, Practice, Progress, WordCard } from './Panels'
+import { Settings, Practice, Progress, TopicPicker, WordCard } from './Panels'
 import { Talk, type TalkSetup } from './Talk'
 
 const tabs = [
@@ -562,19 +562,7 @@ export function App() {
       )}
       {modal === 'topics' && (
         <Modal title="Đổi chủ đề" close={() => setModal(null)}>
-          <h2>Đổi chủ đề</h2>
-          <p className="muted">Chọn tình huống cho bài học hôm nay.</p>
-          <div className="menu">
-            {topics.map((t) => (
-              <button key={t.id} onClick={() => changeTopic(t.id)}>
-                <span>
-                  {t.title}
-                  <small>{t.description}</small>
-                </span>
-                {t.id === topic.id ? <Check /> : <ChevronRight />}
-              </button>
-            ))}
-          </div>
+          <TopicPicker chosen={topic.id} select={changeTopic} />
         </Modal>
       )}
       {modal === 'intensity' && (
