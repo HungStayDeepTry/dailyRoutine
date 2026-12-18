@@ -23,6 +23,12 @@ export function releaseEngine() {
   engine?.stop()
 }
 
+// Pre-fill only an already loaded local model. Never start a download or
+// submit a speculative request to the hosted API.
+export function prepareTurn(prepare: ChatRequest | null) {
+  engine?.worker.postMessage({ prepare } satisfies Command)
+}
+
 // Warmup and the first request share the same worker, even across view changes.
 export function prepareEngine(change: (state: LocalState) => void): Promise<void> {
   if (engine) return engine.ready
