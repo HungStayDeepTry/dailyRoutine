@@ -1,3 +1,5 @@
+import { additionalUnits } from './additions.ts'
+
 export type Level = 'Beginner' | 'Intermediate' | 'Advanced'
 export type Phrase = { en: string; vi: string }
 export type Quiz = [question: string, answer: string, alternative: string, alternative: string]
@@ -1033,6 +1035,7 @@ const units: Unit[] = [
       ],
     },
   },
+  ...additionalUnits,
 ]
 
 export const topics: Topic[] = units.map(({ id, title, category, description, goal }) => ({

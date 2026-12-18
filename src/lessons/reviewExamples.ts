@@ -1,7 +1,10 @@
+import { additionalExamples } from './additions.ts'
+
 type Usage = { ipa: string; example: string; translation: string }
 
 // Keyed by the English text so existing bookmarks can use the same examples.
 export const examples: Record<string, Usage> = {
+  ...additionalExamples,
   // At the coffee shop
   'hot or iced': {
     ipa: 'hɑt ɔɹ aɪst',
