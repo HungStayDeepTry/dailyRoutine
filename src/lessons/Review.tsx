@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeftRight, ArrowRight, Check, Layers, RotateCw } from 'lucide-react'
-import { cardKey, dateKey, list, reviewTime, type Card, type Notebook } from '../data'
-import { material, type Level, type Phrase, type Topic } from './curriculum'
+import { cardKey, dateKey, levels, list, reviewTime, type Card, type Notebook } from '../data'
+import { material, topics, type Level, type Phrase, type Topic } from './curriculum'
 import type { useVoice } from '../voice'
 import { Coach, ListenButton } from './index'
 import { examples } from './reviewExamples'
 import './review.css'
 
 type Props = {
+  localOnly: boolean
   db: Notebook
   due: Card[]
   topic: Topic
   level: Level
   limit?: number
-  ask: (prompt: string) => Promise<string>
+  ask: (prompt: string, signal?: AbortSignal) => Promise<string>
   audio: Pick<ReturnType<typeof useVoice>, 'speak' | 'cancel' | 'speaking' | 'playing' | 'preload'>
   save: (card: Card) => void
   complete: (note: string) => void
@@ -22,6 +23,41 @@ type Props = {
 
 type Flashcard = Phrase & { interval?: number }
 type Deck = { cards: Flashcard[]; title: string; practice: boolean }
+
+// The small on-device model often invents translations. Keep the learner's
+// saved meaning and use the model only for new English usage examples.
+function examplesFor(card: Flashcard, response: string) {
+  const words = (s: string) =>
+    s.toLowerCase().replace(/’/g, "'").replace(/[^\p{L}0-9']+/gu, ' ').trim()
+  const phrase = words(card.en)
+  const seen = new Set([phrase, words(examples[card.en]?.example ?? '')])
+  const matches = (line: string) => {
+    const text = words(line)
+    return phrase && !seen.has(text) && (' ' + text + ' ').includes(' ' + phrase + ' ')
+  }
+  const lines: string[] = []
+  for (const part of response.split(/\n|(?<=[.!?])\s+/)) {
+    const line = part.replace(/^\s*(?:[-*•]|\d+[.)])?\s*["“]?|["”]\s*$/g, '').trim()
+    if (!matches(line)) continue
+    if (line.length > 280 || /\b(translat\w*|vietnamese|example[s]?|phrase means)\b/i.test(line)) continue
+    seen.add(words(line))
+    lines.push(line)
+    if (lines.length === 2) break
+  }
+  if (lines.length) return lines.join('\n\n')
+  // Local generation is deterministic. A retry with the same prompt would
+  // give the same invalid example, so check the lesson texts first.
+  for (const topic of topics) {
+    for (const level of levels) {
+      const stage = material(topic.id, level)
+      const example = [stage.audio, stage.passage, stage.sample]
+        .flatMap((text) => text.split(/(?<=[.!?])\s+/))
+        .find(matches)
+      if (example) return 'Ví dụ trong bài “' + topic.title + '”\n' + example
+    }
+  }
+  throw new Error('AI chưa tạo được ví dụ mới có đúng cụm từ này.')
+}
 
 // Take a snapshot so saving one rating never moves the next card out from under the learner.
 function makeDeck({ db, due, topic, level, limit }: Props): Deck {
@@ -270,11 +306,11 @@ export function Review(props: Props) {
             key={card.en}
             ask={ask}
             label={noMeaning ? 'Nhờ AI dịch và giải thích' : 'Thêm ví dụ với AI'}
-            prompt={
-              'Explain “' +
-              card.en +
-              '” in Vietnamese. Give two natural English examples with Vietnamese translations.'
-            }
+            prompt={props.localOnly && !noMeaning
+              ? 'Write two short everyday English sentences. Each sentence must contain the exact words "' +
+                card.en + '". Return only the sentences, one per line.'
+              : 'Explain “' + card.en + '” in Vietnamese. Give two natural English examples with Vietnamese translations.'}
+            format={props.localOnly && !noMeaning ? (reply) => examplesFor(card, reply) : undefined}
           />
         </div>
       )}
