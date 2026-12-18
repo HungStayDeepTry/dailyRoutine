@@ -1,10 +1,13 @@
-import { infer, prepareVoice } from './models'
+import type { AudioSample } from './model.worker'
+import { hasVoice } from './models'
+import { SpeechBank } from './synthesis'
 
 export function isVietnamese(text: string) {
   return /[ăâđêôơưạ-ỹ]/i.test(text)
 }
 
-// Preserve the rhythm of a short turn. Only split long readings at a sentence or clause boundary.
+// Start long readings at the first sentence or a natural pause. Keep short
+// examples intact, including names, decimals and punctuation within a word.
 function speechParts(message: string) {
   const text = message
     .replace(/[*#_§\x60]/g, '')
@@ -14,24 +17,22 @@ function speechParts(message: string) {
   const sentences =
     typeof Intl.Segmenter === 'function'
       ? Array.from(new Intl.Segmenter('en', { granularity: 'sentence' }).segment(text), (s) => s.segment)
-      : [text]
+      : text.split(/(?<=[.!?])\s+(?=[A-Z])/)
   for (const sentence of sentences) {
     let rest = sentence.trim()
     while (rest) {
       let end = rest.length
-      if (end > 205) {
-        const before = rest.slice(0, 205)
-        const pause = Math.max(
-          before.lastIndexOf(', '),
-          before.lastIndexOf('; '),
-          before.lastIndexOf(' — '),
-        )
-        end = pause > 80 ? pause + 1 : before.lastIndexOf(' ')
-        if (end < 1) end = 205
+      if (end > 68) {
+        const pause = rest.slice(22, 96).search(/[,;:]\s|\s[—–]\s/)
+        if (pause >= 0 && end - (pause + 23) > 10) end = pause + 23
+        else if (end > 140) {
+          const boundary = rest.lastIndexOf(' ', 140)
+          end = boundary > 0 ? boundary : 140
+        }
       }
       const part = rest.slice(0, end).trim()
       const last = chunks.at(-1)
-      if (last && last.length + part.length < 205 && isVietnamese(last) === isVietnamese(part))
+      if (last && last.length < 10 && last.length + part.length < 55 && isVietnamese(last) === isVietnamese(part))
         chunks[chunks.length - 1] += ' ' + part
       else chunks.push(part)
       rest = rest.slice(end).trim()
@@ -55,11 +56,14 @@ export class Playback {
   private notify: (error: string) => void
   private lastText = ''
   private lastEnded = 0
-  private replay = new Map<string, AudioBuffer>()
+  private bank: SpeechBank
+  private preloadLimit: number
 
-  constructor(stateChanged: (state: PlaybackState) => void, notify: (error: string) => void) {
+  constructor(stateChanged: (state: PlaybackState) => void, notify: (error: string) => void, privateAudio = false) {
     this.stateChanged = stateChanged
     this.notify = notify
+    this.bank = new SpeechBank(privateAudio)
+    this.preloadLimit = privateAudio ? 1 : 6
   }
 
   // Keep listening while the first buffer is being prepared. Once audio starts,
@@ -122,25 +126,44 @@ export class Playback {
     })
   }
 
-  private async synthesize(text: string, speed: number, signal: AbortSignal) {
-    // A streamed reply normally has two parts. Reuse both for instant replay.
-    const key = speed + ':' + text
-    const cached = this.replay.get(key)
-    if (cached) return cached
-    await prepareVoice()
-    if (signal.aborted) return
-    const { rate, samples } = await infer({ text, speed })
-    if (signal.aborted) return
-    const buffer = this.unlock().createBuffer(1, samples.length, rate)
-    buffer.getChannelData(0).set(samples)
-    if (this.replay.size >= 2) this.replay.delete(this.replay.keys().next().value!)
-    this.replay.set(key, buffer)
-    return buffer
+  preload(texts: readonly string[], speed: number, activePractice: boolean) {
+    const phrases = [...new Set(texts.flatMap(speechParts))]
+      .filter((s) => !isVietnamese(s))
+      .slice(0, this.preloadLimit)
+    if (!phrases.length) return () => {}
+    let controller: AbortController | undefined
+    const warm = async (signal: AbortSignal) => {
+      const cachedOnly = !activePractice && !(await hasVoice())
+      for (const text of phrases) {
+        if (signal.aborted || Date.now() < this.retryAt) break
+        await this.bank.load(text, speed, signal, true, cachedOnly)
+      }
+    }
+    const update = () => {
+      controller?.abort()
+      if (document.hidden) return
+      controller = new AbortController()
+      // Foreground playback reports errors and falls back to the device voice.
+      void warm(controller.signal).catch(() => {})
+    }
+    update()
+    document.addEventListener('visibilitychange', update)
+    return () => {
+      controller?.abort()
+      document.removeEventListener('visibilitychange', update)
+    }
   }
 
-  private async playBuffer(buffer: AudioBuffer, signal: AbortSignal) {
+  private async playBuffer({ rate, samples }: AudioSample, signal: AbortSignal) {
     const context = this.unlock()
+    if (context.state === 'suspended') {
+      // A blocked autoplay request can leave resume() pending indefinitely.
+      await Promise.race([context.resume(), new Promise((resolve) => setTimeout(resolve, 500))])
+    }
+    if (signal.aborted) return
     if (context.state !== 'running') throw new Error('Audio unavailable')
+    const buffer = context.createBuffer(1, samples.length, rate)
+    buffer.getChannelData(0).set(samples)
     const source = context.createBufferSource()
     source.buffer = buffer
     source.connect(context.destination)
@@ -170,7 +193,7 @@ export class Playback {
       const result = this.synthesis
         .then(async () => {
           if (signal.aborted || Date.now() < this.retryAt) return
-          return this.synthesize(text, speed, signal)
+          return this.bank.load(text, speed, signal)
         })
         .catch(() => {
           if (!signal.aborted) this.fallback()
@@ -224,6 +247,7 @@ export class Playback {
     this.controller.abort()
     this.controller = new AbortController()
     this.queue = Promise.resolve()
+    this.synthesis = Promise.resolve()
     this.pending = 0
     if (this.audible) this.lastEnded = performance.now()
     this.audible = false
@@ -233,7 +257,7 @@ export class Playback {
 
   dispose() {
     this.cancel()
-    this.replay.clear()
+    this.bank.clear()
     void this.context?.close()
     this.context = undefined
   }

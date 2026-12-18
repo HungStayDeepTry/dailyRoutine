@@ -77,7 +77,24 @@ function compare(expected: string, actual: string) {
   )
 }
 
-export async function assessPronunciation(text: string, recordingUrl: string): Promise<string> {
+async function referencePhones(phrase: string) {
+  const { rate, samples } = await infer({ text: phrase, speed: 0.9 })
+  const render = new OfflineAudioContext(1, Math.ceil((samples.length * 16000) / rate), 16000)
+  const audio = render.createBuffer(1, samples.length, rate)
+  audio.getChannelData(0).set(samples)
+  const source = render.createBufferSource()
+  source.buffer = audio
+  source.connect(render.destination)
+  source.start()
+  const reference = await render.startRendering()
+  return infer({ sample: reference.getChannelData(0) })
+}
+
+export async function assessPronunciation(
+  text: string,
+  recordingUrl: string,
+  reference: { current: { phrase: string; phones: string } | null },
+): Promise<string> {
   const phrase = text.trim()
   if (!phrase || phrase.split(/\s+/).length > 12 || phrase.length > 120) {
     throw new Error('Chọn một câu tiếng Anh ngắn, tối đa 12 từ.')
@@ -90,17 +107,12 @@ export async function assessPronunciation(text: string, recordingUrl: string): P
   if (!learner.some((value) => Math.abs(value) > 0.01))
     throw new Error('Bản thu quá nhỏ. Thử đưa micro gần hơn.')
 
-  // Pass both voice samples through the same detector for a shared phoneme inventory.
-  const { rate, samples } = await infer({ text: phrase, speed: 0.9 })
-  const render = new OfflineAudioContext(1, Math.ceil((samples.length * 16000) / rate), 16000)
-  const audio = render.createBuffer(1, samples.length, rate)
-  audio.getChannelData(0).set(samples)
-  const source = render.createBufferSource()
-  source.buffer = audio
-  source.connect(render.destination)
-  source.start()
-  const reference = await render.startRendering()
-  const expected = await infer({ sample: reference.getChannelData(0) })
+  // Repeated attempts only need the learner's new recording. Keep one
+  // reference transcription in the practice session, never the learner's PCM.
+  const expected = reference.current?.phrase === phrase
+    ? reference.current.phones
+    : await referencePhones(phrase)
+  if (expected) reference.current = { phrase, phones: expected }
   const actual = await infer({ sample: learner })
   return compare(expected, actual)
 }

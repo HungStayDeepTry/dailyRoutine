@@ -11,6 +11,7 @@ interface VoiceOptions {
   level: string
   speed: number
   voice?: 'heart' | 'device'
+  privateAudio?: boolean
   onText: (text: string, seconds?: number) => void
   onInterrupt: () => void
 }
@@ -37,7 +38,7 @@ export function useVoice(options: VoiceOptions) {
   const [status, setStatus] = useState('Sẵn sàng')
   const [lastRecording, setLastRecording] = useState<string | null>(null)
   const recordingUrl = useRef<string | null>(null)
-  const [player] = useState(() => new Playback(setPlayback, setError))
+  const [player] = useState(() => new Playback(setPlayback, setError, options.privateAudio))
   const session = useRef<AbortController | null>(null)
 
   const saveClip = useCallback((audio: Blob) => {
@@ -142,10 +143,23 @@ export function useVoice(options: VoiceOptions) {
   const speak = useCallback(
     (text: string) => {
       const { speed, voice } = latest.current
+      setError('')
       if (voice !== 'device') unlock()
       player.speak(text, speed, voice !== 'device')
     },
     [player, unlock],
+  )
+
+  const preload = useCallback(
+    (texts: readonly string[], activePractice = false) => {
+      const { speed, voice } = latest.current
+      if (voice === 'device') {
+        window.speechSynthesis?.getVoices()
+        return () => {}
+      }
+      return player.preload(texts, speed, activePractice)
+    },
+    [player, options.speed, options.voice],
   )
 
   const cancel = useCallback(() => player.cancel(), [player])
@@ -166,6 +180,7 @@ export function useVoice(options: VoiceOptions) {
     start,
     stop,
     speak,
+    preload,
     cancel,
     recordSample,
   }

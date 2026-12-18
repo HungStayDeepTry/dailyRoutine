@@ -46,10 +46,15 @@ export async function listenWithVad(call: Call, onDevice = false) {
     onDevice ? 'Đang chuẩn bị nhận diện trên máy · Lần đầu khoảng 60 MB' : 'Đang chuẩn bị micro',
   )
   const local = onDevice ? localTranscriber(signal) : undefined
-  const [{ MicVAD, utils }] = await Promise.all([import('@ricky0123/vad-web'), local?.ready])
+  // Whisper can load while the detector initializes. Its transcription queue
+  // already waits for readiness, so retain a first utterance during warmup.
+  void local?.ready.catch(() => {}) // Report below once the detector has cleanup attached.
+  const { MicVAD, utils } = await import('@ricky0123/vad-web')
   if (signal.aborted) return
 
-  const delay = { beginner: 1056, intermediate: 672, advanced: 480 }
+  // Multiples of the detector's 32 ms frame, retaining extra thinking time
+  // for learners who pause between words.
+  const delay = { beginner: 960, intermediate: 544, advanced: 416 }
   const level = call.level.toLowerCase() as keyof typeof delay
   const patience = delay[level] ?? delay.intermediate
   let inTurn = false
@@ -106,7 +111,8 @@ export async function listenWithVad(call: Call, onDevice = false) {
       const audio = samples.subarray(0, Math.max(1, samples.length - (patience - 150) * 16))
       const toWav = (part: Float32Array) =>
         new Blob([utils.encodeWAV(part, 1, 16000, 1, 16)], { type: 'audio/wav' })
-      call.onClip(toWav(audio))
+      const clip = toWav(audio)
+      call.onClip(clip)
       call.onStatus('Đang nhận diện lời nói')
       // Preserve utterance order and keep each upload below the server limit.
       transcription = transcription
@@ -116,7 +122,11 @@ export async function listenWithVad(call: Call, onDevice = false) {
           for (let offset = 0; offset < audio.length; offset += chunk) {
             if (signal.aborted) return
             const part = audio.subarray(offset, offset + chunk)
-            parts.push(local ? await local.transcribe(part) : await transcribe(toWav(part), signal))
+            parts.push(
+              local
+                ? await local.transcribe(part)
+                : await transcribe(part.length === audio.length ? clip : toWav(part), signal),
+            )
           }
           if (signal.aborted) return
           const text = parts.join(' ').trim()
@@ -136,7 +146,8 @@ export async function listenWithVad(call: Call, onDevice = false) {
   if (signal.aborted) cleanup()
   else {
     signal.addEventListener('abort', cleanup, { once: true })
-    call.onStatus(listening)
+    await local?.ready
+    if (!signal.aborted && !inTurn) call.onStatus(listening)
   }
 }
 

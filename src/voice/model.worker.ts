@@ -40,7 +40,8 @@ async function infer(input: ModelInput): Promise<AudioSample | string> {
 self.onmessage = async ({ data }: MessageEvent<{ id: number; input: ModelInput }>) => {
   try {
     const result = await infer(data.input)
-    self.postMessage({ id: data.id, result })
+    if (typeof result === 'string') self.postMessage({ id: data.id, result })
+    else self.postMessage({ id: data.id, result }, { transfer: [result.samples.buffer] })
   } catch {
     voice = undefined
     phonemes = undefined
