@@ -49,7 +49,7 @@ export async function listenWithVad(call: Call, onDevice = false) {
   const [{ MicVAD, utils }] = await Promise.all([import('@ricky0123/vad-web'), local?.ready])
   if (signal.aborted) return
 
-  const delay = { beginner: 1600, intermediate: 1100, advanced: 750 }
+  const delay = { beginner: 1056, intermediate: 672, advanced: 480 }
   const level = call.level.toLowerCase() as keyof typeof delay
   const patience = delay[level] ?? delay.intermediate
   let inTurn = false
