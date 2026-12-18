@@ -251,35 +251,75 @@ function searchText(text: string) {
   return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd').trim().replace(/\s+/g, ' ')
 }
 
+const categories = ['Tất cả', ...new Set(topics.map((t) => t.category))]
+
+function useTopicFilter() {
+  const [query, setQuery] = useState('')
+  const [category, setCategory] = useState(categories[0])
+  const term = searchText(query)
+  const shown = topics.filter(
+    (t) =>
+      (category === categories[0] || t.category === category) &&
+      searchText([t.title, t.description, t.category, t.goal, t.id].join(' ')).includes(term),
+  )
+  const search = (
+    <label className="search">
+      <Search size={18} />
+      <input type="search" aria-label="Tìm chủ đề" placeholder="Tìm chủ đề" maxLength={120} value={query} onChange={(e) => setQuery(e.target.value)} />
+    </label>
+  )
+  const count = shown.length === topics.length
+    ? topics.length + ' chủ đề · ' + (categories.length - 1) + ' nhóm'
+    : shown.length + ' / ' + topics.length + ' chủ đề'
+  return { query, category, setCategory, shown, search, count }
+}
+
+type TopicSelection = { chosen: string; select: (id: string) => void }
+
+export function TopicPicker({ chosen, select }: TopicSelection) {
+  const { category, setCategory, shown, search, count } = useTopicFilter()
+  return (
+    <>
+      <h2>Đổi chủ đề</h2>
+      <div className="topic-filters">
+        {search}
+        <select aria-label="Nhóm chủ đề" value={category} onChange={(e) => setCategory(e.target.value)}>
+          {categories.map((c) => <option key={c}>{c}</option>)}
+        </select>
+      </div>
+      <small role="status">{count}</small>
+      <div className="menu topic-options">
+        {shown.map((t) => (
+          <button key={t.id} aria-pressed={t.id === chosen} onClick={() => select(t.id)}>
+            <span>
+              <span lang="en">{t.title}</span>
+              <small>{t.description}</small>
+            </span>
+            {t.id === chosen ? <Check /> : <ChevronRight />}
+          </button>
+        ))}
+        {!shown.length && <p>Hãy thử từ khóa hoặc nhóm chủ đề khác.</p>}
+      </div>
+    </>
+  )
+}
+
 export function Practice({
   chosen,
   select,
   level,
   talk,
-}: {
-  chosen: string
-  select: (id: string) => void
-  level: Level
-  talk: Launch
-}) {
-  const [query, setQuery] = useState('')
-  const [category, setCategory] = useState('Tất cả')
+}: TopicSelection & { level: Level; talk: Launch }) {
   const [detail, show] = useState<Topic>()
-  const categories = ['Tất cả', ...new Set(topics.map((t) => t.category))]
-  const term = searchText(query)
-  const shown = topics.filter(
-    (t) =>
-      (category === 'Tất cả' || t.category === category) &&
-      searchText([t.title, t.description, t.category, t.goal].join(' ')).includes(term),
-  )
+  const { query, category, setCategory, shown, search, count } = useTopicFilter()
   return (
     <>
       <div className="row page-title">
-        <h1>Thư viện luyện tập</h1>
-        <label className="search">
-          <Search size={18} />
-          <input aria-label="Tìm chủ đề" placeholder="Tìm chủ đề" maxLength={120} value={query} onChange={(e) => setQuery(e.target.value)} />
-        </label>
+        <div>
+          <h1>Thư viện luyện tập</h1>
+          <small role="status">{count}</small>
+        </div>
+        {search}
       </div>
       <div className="filters">
         {categories.map((c) => (

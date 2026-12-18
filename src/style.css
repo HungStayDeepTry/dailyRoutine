@@ -969,6 +969,27 @@ legend {
   border: 0;
   background: transparent;
 }
+.topic-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.topic-filters input {
+  width: 100%;
+}
+.topic-options {
+  max-height: 50dvh;
+  overflow: auto;
+  margin: 10px 0 0;
+  scroll-padding: 5px;
+}
+.topic-options button:is(:hover, [aria-pressed='true']) {
+  background: var(--mist);
+}
+.topic-options button:focus-visible {
+  outline-offset: -2px;
+}
 .filters {
   flex-wrap: wrap;
   gap: 8px;
@@ -1612,6 +1633,9 @@ legend {
   .search,
   .search input {
     width: 100%;
+  }
+  .topic-filters {
+    grid-template-columns: 1fr;
   }
   .choices button {
     font-size: 12px;

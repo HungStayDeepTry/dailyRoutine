@@ -8,5 +8,18 @@ export default defineConfig({
     proxy: process.env.LOCAL_AI === '1' ? { '/api': 'http://127.0.0.1:8787' } : undefined,
   },
   optimizeDeps: { exclude: ['kokoro-js', '@huggingface/transformers'] },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          curriculum: [
+            './src/lessons/curriculum.ts',
+            './src/lessons/reviewExamples.ts',
+            './src/lessons/recordings.json',
+          ],
+        },
+      },
+    },
+  },
   worker: { format: 'es' },
 })
