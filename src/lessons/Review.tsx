@@ -1,18 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  ArrowLeftRight,
-  ArrowRight,
-  Check,
-  Layers,
-  LoaderCircle,
-  RotateCw,
-  Square,
-  Volume2,
-} from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, Check, Layers, RotateCw } from 'lucide-react'
 import { cardKey, dateKey, list, reviewTime, type Card, type Notebook } from '../data'
 import { material, type Level, type Phrase, type Topic } from './curriculum'
 import type { useVoice } from '../voice'
-import { Coach } from './index'
+import { Coach, ListenButton } from './index'
 import { examples } from './reviewExamples'
 import './review.css'
 
@@ -23,7 +14,7 @@ type Props = {
   level: Level
   limit?: number
   ask: (prompt: string) => Promise<string>
-  audio: Pick<ReturnType<typeof useVoice>, 'speak' | 'cancel' | 'speaking' | 'playing'>
+  audio: Pick<ReturnType<typeof useVoice>, 'speak' | 'cancel' | 'speaking' | 'playing' | 'preload'>
   save: (card: Card) => void
   complete: (note: string) => void
   close: () => void
@@ -79,7 +70,7 @@ function highlight(text: string, phrase: string) {
 
 export function Review(props: Props) {
   const { ask, audio, save, complete, close, limit } = props
-  const { cancel } = audio
+  const { cancel, preload } = audio
   const [listening, setListening] = useState('')
   const [{ cards, title, practice }] = useState(() => makeDeck(props))
   const [index, setIndex] = useState(0)
@@ -89,8 +80,15 @@ export function Review(props: Props) {
   const flipButton = useRef<HTMLButtonElement>(null)
   const card = cards[index]
   const choices = intervals(card?.interval)
+  const usage = card && Object.hasOwn(examples, card.en) ? examples[card.en] : undefined
 
   useEffect(() => cancel, [cancel])
+  useEffect(() => {
+    if (!card) return
+    const phrases = cards.slice(index, index + 4).map((item) => item.en)
+    if (usage) phrases.splice(1, 0, usage.example)
+    return preload(phrases, true)
+  }, [cards, card, index, usage, preload])
   useEffect(() => {
     // The parent opens its native dialog after the children have mounted.
     const frame = requestAnimationFrame(() => flipButton.current?.focus({ preventScroll: true }))
@@ -98,28 +96,20 @@ export function Review(props: Props) {
   }, [index])
 
   function listenButton(text: string, label: string) {
-    const active = audio.speaking && listening === text
-    const action = active ? (audio.playing ? 'Dừng phát' : 'Đang tải giọng đọc, bấm để hủy') : label
     return (
-      <button
+      <ListenButton
         className="review-listen"
-        aria-label={action}
-        title={action}
-        onClick={() => {
+        label={label}
+        active={audio.speaking && listening === text}
+        playing={audio.playing}
+        size={20}
+        cancel={cancel}
+        play={() => {
           cancel()
-          if (active) return
           setListening(text)
           audio.speak(text)
         }}
-      >
-        {!active ? (
-          <Volume2 size={20} />
-        ) : audio.playing ? (
-          <Square size={15} fill="currentColor" />
-        ) : (
-          <LoaderCircle className="review-loading" size={19} />
-        )}
-      </button>
+      />
     )
   }
   function flip() {
@@ -170,7 +160,6 @@ export function Review(props: Props) {
     )
   }
 
-  const usage = Object.hasOwn(examples, card.en) ? examples[card.en] : undefined
   const noMeaning = card.vi === 'Câu đã lưu trong hội thoại'
   const vietnameseFirst = reverse && !noMeaning
   const prompt = vietnameseFirst ? card.vi : card.en

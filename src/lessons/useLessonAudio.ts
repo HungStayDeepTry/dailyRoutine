@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { prepareVoice, type useVoice } from '../voice'
+import type { useVoice } from '../voice'
 import recordings from './recordings.json'
 
-export type LessonPlayer = Pick<ReturnType<typeof useVoice>, 'playing' | 'speaking' | 'cancel' | 'speak'>
+export type LessonPlayer = Pick<
+  ReturnType<typeof useVoice>,
+  'playing' | 'speaking' | 'cancel' | 'speak' | 'preload'
+>
 
 const files = new Map(Object.entries(recordings))
 
@@ -15,7 +18,7 @@ export function useLessonAudio(
   const [state, setState] = useState<'idle' | 'waiting' | 'playing'>('idle')
   const prepared = useRef<{ text: string; clip: HTMLAudioElement } | null>(null)
   const stopClip = useRef<(() => void) | null>(null)
-  const { cancel: stopVoice } = player
+  const { cancel: stopVoice, preload } = player
   const cancel = useCallback(() => {
     stopClip.current?.()
     stopVoice()
@@ -28,10 +31,7 @@ export function useLessonAudio(
     (text: string) => {
       if (voice === 'device') return
       const file = files.get(text)
-      if (!file) {
-        void prepareVoice().catch(() => {}) // The player retries on demand.
-        return
-      }
+      if (!file) return preload([text], true)
       const clip = new Audio(import.meta.env.BASE_URL + file)
       clip.preload = 'auto'
       prepared.current = { text, clip }
@@ -42,19 +42,14 @@ export function useLessonAudio(
         clip.load()
       }
     },
-    [voice],
+    [voice, preload],
   )
 
   function speak(text: string) {
     cancel()
     setCurrent(text)
-    function synthesize() {
-      // Start the first sentence of a generated passage while preparing the rest.
-      const sentences = voice === 'device' ? [text] : text.split(/(?<=[.!?])\s+(?=[A-Z])/)
-      for (const sentence of sentences) player.speak(sentence)
-    }
     const entry = prepared.current
-    if (!entry || entry.text !== text || entry.clip.error) return synthesize()
+    if (!entry || entry.text !== text || entry.clip.error) return player.speak(text)
 
     const { clip } = entry
     setState('waiting')
@@ -69,7 +64,7 @@ export function useLessonAudio(
     const fallback = () => {
       if (stopClip.current !== stop) return
       stop()
-      synthesize()
+      player.speak(text)
     }
     const timer = window.setTimeout(fallback, 5000)
     stopClip.current = stop

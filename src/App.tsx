@@ -258,7 +258,10 @@ export function App() {
     setModal(null)
     startClock()
     if (kind === 'speaking') openTalk({ topic: topic.title, mode: modes[1], routine: true })
-    else setActivity(kind)
+    else {
+      player.cancel()
+      setActivity(kind)
+    }
   }
   function finish(kind: Kind, result: Result) {
     const seconds = Math.max(
@@ -498,7 +501,7 @@ export function App() {
               </section>
               <aside>
                 <Week day={day} open={() => go(3)} />
-                <WordCard topic={topic} level={plan.level} player={player} />
+                <WordCard topic={topic} level={plan.level} player={player} active={!activity && !modal} />
               </aside>
             </div>
           </>
@@ -529,6 +532,7 @@ export function App() {
             due={due}
             review={() => start('review')}
             player={player}
+            active={!activity && !modal}
           />
         )}
       </main>

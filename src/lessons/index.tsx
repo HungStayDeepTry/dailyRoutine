@@ -7,6 +7,7 @@ import {
   Clock3,
   Headphones,
   Lightbulb,
+  LoaderCircle,
   RotateCcw,
   Sparkles,
   Square,
@@ -50,10 +51,53 @@ export function Lesson(props: LessonProps) {
   return <Session key={[topic.id, kind, level].join('-')} {...props} stage={material(topic.id, level)} />
 }
 
+export function ListenButton({
+  label,
+  active,
+  playing,
+  play,
+  cancel,
+  className,
+  size = 18,
+  showLabel = false,
+}: {
+  label: string
+  active: boolean
+  playing: boolean
+  play: () => void
+  cancel: () => void
+  className?: string
+  size?: number
+  showLabel?: boolean
+}) {
+  const action = active ? (playing ? 'Dừng phát' : 'Đang chuẩn bị giọng đọc, bấm để hủy') : label
+  return (
+    <button className={className} aria-label={action} title={action} onClick={active ? cancel : play}>
+      {!active ? (
+        <Volume2 size={size} />
+      ) : playing ? (
+        <Square size={size} fill="currentColor" />
+      ) : (
+        <LoaderCircle className="review-loading" size={size} />
+      )}
+      {showLabel && action}
+    </button>
+  )
+}
+
 function Session(props: SessionProps) {
   const { topic, kind, level, minutes, stage, onDone } = props
   const [saved, setSaved] = useState<ReviewItem[]>([])
+  const [glossary, setGlossary] = useState<'idle' | 'open' | 'closed'>('idle')
   const audio = useLessonAudio(props.player, props.voice, props.speed)
+  const { preload } = props.player
+
+  useEffect(() => {
+    if (glossary === 'closed') return
+    const phrases = stage.phrases.slice(0, 4).map((phrase) => phrase.en)
+    if (kind === 'writing' && glossary === 'idle') phrases.push(stage.sample)
+    return preload(phrases, glossary === 'open')
+  }, [kind, stage, glossary, preload])
 
   function togglePhrase(phrase: Phrase) {
     setSaved((current) =>
@@ -64,7 +108,12 @@ function Session(props: SessionProps) {
   }
 
   const finish = (result: LessonResult) => onDone({ ...result, review: result.review ?? saved })
-  const activity = { ...props, audio, onDone: finish }
+  // Once the learner requests new material, give that audio priority over hidden phrases.
+  function ask(prompt: string) {
+    if (glossary === 'idle') setGlossary('closed')
+    return props.ask(prompt)
+  }
+  const activity = { ...props, audio, ask, onDone: finish }
 
   return (
     <div className="lesson-content">
@@ -74,13 +123,25 @@ function Session(props: SessionProps) {
       <h2>{topic.title}</h2>
       {kind === 'writing' && <Writing {...activity} />}
       {(kind === 'reading' || kind === 'listening') && <Comprehension {...activity} />}
-      <details className="lesson-glossary">
+      <details
+        className="lesson-glossary"
+        onToggle={(event) => {
+          const { open } = event.currentTarget
+          setGlossary(open ? 'open' : 'closed')
+          if (!open && stage.phrases.some(({ en }) => en === (audio.playing || audio.preparing)))
+            audio.cancel()
+        }}
+      >
         <summary>Cụm từ hữu ích {saved.length > 0 && '· Đã chọn ' + saved.length}</summary>
         {stage.phrases.map((phrase) => (
           <div className="lesson-phrase" key={phrase.en}>
-            <button aria-label={'Nghe ' + phrase.en} onClick={() => audio.speak(phrase.en)}>
-              <Volume2 size={18} />
-            </button>
+            <ListenButton
+              label={'Nghe ' + phrase.en}
+              active={audio.preparing === phrase.en || audio.playing === phrase.en}
+              playing={audio.playing === phrase.en}
+              play={() => audio.speak(phrase.en)}
+              cancel={audio.cancel}
+            />
             <div>
               <strong lang="en">{phrase.en}</strong>
               <span>{phrase.vi}</span>
@@ -146,7 +207,13 @@ export function Coach({
   )
 }
 
-function Writing({ stage, draft, onDraft, onDone, minutes, level, ask, audio }: ActivityProps) {
+function Writing({ stage, draft, onDraft, onDone, minutes, level, ask, audio, player }: ActivityProps) {
+  const [sampleOpen, setSampleOpen] = useState(false)
+  const { preload } = player
+  useEffect(() => {
+    if (sampleOpen) return preload([stage.sample], true)
+  }, [stage.sample, sampleOpen, preload])
+  const sampleActive = audio.preparing === stage.sample || audio.playing === stage.sample
   const text = draft.trim()
   const count = text ? text.split(/\s+/).length : 0
   const extension = minutes >= 7 ? ' Thêm một chi tiết từ trải nghiệm của bạn.' : ''
@@ -183,12 +250,25 @@ function Writing({ stage, draft, onDraft, onDone, minutes, level, ask, audio }: 
           }
         />
       )}
-      <details className="lesson-sample">
+      <details
+        className="lesson-sample"
+        onToggle={(event) => {
+          setSampleOpen(event.currentTarget.open)
+          if (!event.currentTarget.open && sampleActive) audio.cancel()
+        }}
+      >
         <summary>Xem câu mẫu</summary>
         <p lang="en">{stage.sample}</p>
-        <button className="lesson-link" onClick={() => audio.speak(stage.sample)}>
-          <Volume2 size={17} /> Nghe mẫu
-        </button>
+        <ListenButton
+          className="lesson-link"
+          label="Nghe mẫu"
+          showLabel
+          size={17}
+          active={sampleActive}
+          playing={audio.playing === stage.sample}
+          play={() => audio.speak(stage.sample)}
+          cancel={audio.cancel}
+        />
       </details>
       <button className="lesson-primary" disabled={!text} onClick={() => onDone({ note: text })}>
         <Check size={18} /> Lưu và hoàn thành
@@ -292,8 +372,8 @@ function Comprehension(props: ActivityProps) {
   const playing = audio.playing === target
   const { prepare } = audio
   useEffect(() => {
-    if (listening) return prepare(target)
-  }, [listening, prepare, target])
+    if (listening && !generating) return prepare(target)
+  }, [listening, prepare, target, generating])
 
   useEffect(() => {
     if (listening && step === 0 && playing) setStarted(true)

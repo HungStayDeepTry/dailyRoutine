@@ -1,4 +1,6 @@
-import { env, InterruptableStoppingCriteria, pipeline, TextStreamer } from '@huggingface/transformers'
+import {
+  env, InterruptableStoppingCriteria, pipeline, StoppingCriteriaList, type Tensor, TextStreamer,
+} from '@huggingface/transformers'
 import type { ChatRequest } from '../store'
 
 env.allowLocalModels = false
@@ -7,7 +9,10 @@ if (env.backends.onnx.wasm) {
   env.backends.onnx.wasm.numThreads = 1
 }
 
-export type Command = { id: number; request: ChatRequest } | { id: number; cancel: true }
+export type Command =
+  | { id: number; request: ChatRequest }
+  | { id: number; cancel: true }
+  | { prepare: ChatRequest | null }
 export type Reply =
   | { type: 'progress'; label: string }
   | { type: 'ready' | 'loadError' }
@@ -56,10 +61,11 @@ function prompt(request: ChatRequest) {
       { role: 'user', content },
     ]
   }
+  const background = memory.trim().slice(0, 220)
   const system = [
     tasks[mode],
     'Level: ' + level + '. Topic: ' + topic.slice(0, 360),
-    memory && 'Background: ' + memory.slice(0, 220),
+    background && 'Background: ' + background,
   ]
     .filter(Boolean)
     .join('\n')
@@ -82,6 +88,14 @@ function prompt(request: ChatRequest) {
   return [{ role: 'system', content: system }, ...turns]
 }
 
+type Prefix = { ids: bigint[]; kv: Record<string, Tensor> }
+
+// A changed topic, edited message or new context must never reuse stale state.
+function reusable(prefix: Prefix | undefined, input: Tensor) {
+  if (!prefix || prefix.ids.length >= input.size) return
+  if (prefix.ids.every((id, i) => id === input.data[i])) return prefix.kv
+}
+
 async function start() {
   const generate = await pipeline('text-generation', 'HuggingFaceTB/SmolLM2-360M-Instruct', {
     dtype: 'q8',
@@ -102,7 +116,40 @@ async function start() {
   // Only one WASM inference at a time. Queued turns can also be interrupted.
   const jobs = new Map<number, { stop: InterruptableStoppingCriteria; summary: boolean }>()
   let queue = Promise.resolve()
+  let prefix: Prefix | undefined
+  const tokenize = (request: ChatRequest, reply: boolean) =>
+    generate.tokenizer.apply_chat_template(prompt(request), {
+      add_generation_prompt: reply, return_dict: true, truncation: true,
+    }) as { input_ids: Tensor; attention_mask: Tensor }
+
+  // Run just the known prompt through the decoder, never stream a guessed
+  // answer. Keep one small prefix in RAM and drop it on exit or next use.
+  let preparation = 0
   self.onmessage = ({ data }: MessageEvent<Command>) => {
+    if ('prepare' in data) {
+      const ticket = ++preparation
+      prefix = undefined
+      const request = data.prepare
+      if (!request || jobs.size) return
+      queue = queue.then(async () => {
+        if (ticket !== preparation || jobs.size) return
+        const inputs = tokenize(request, false)
+        if (inputs.input_ids.size > 256) return
+        const args = {
+          inputs: inputs.input_ids,
+          attention_mask: inputs.attention_mask,
+          max_new_tokens: 1,
+          do_sample: false,
+          return_dict_in_generate: true,
+        }
+        const out = await generate.model.generate(args) as { past_key_values: Record<string, Tensor> }
+        const kv = out.past_key_values
+        if (ticket === preparation && kv && Object.values(kv)[0]?.dims.at(-2) === inputs.input_ids.size) {
+          prefix = { ids: inputs.input_ids.tolist()[0], kv }
+        }
+      }).catch(() => {}) // On a miss the standard pipeline handles the request.
+      return
+    }
     const { id } = data
     if ('cancel' in data) {
       jobs.get(id)?.stop.interrupt()
@@ -120,6 +167,8 @@ async function start() {
         if (stop.interrupted) return
         // Keep background output private until complete so a restart never duplicates text.
         let summaryText = ''
+        const stopping = new StoppingCriteriaList()
+        stopping.push(stop)
         const options = {
           streamer: new TextStreamer(generate.tokenizer, {
             skip_prompt: true,
@@ -128,12 +177,24 @@ async function start() {
               else if (text && !stop.interrupted) send({ type: 'token', id, text })
             },
           }),
-          stopping_criteria: [stop],
+          stopping_criteria: stopping,
           max_new_tokens: summary ? 48 : data.request.mode === 'talk' ? 75 : 140,
           repetition_penalty: 1.1,
           do_sample: false,
         }
-        await generate(prompt(data.request), options)
+        const inputs = prefix && data.request.mode === 'talk' && !data.request.context
+          ? tokenize(data.request, true)
+          : undefined
+        const past = inputs && reusable(prefix, inputs.input_ids)
+        prefix = undefined
+        if (inputs && past) {
+          // Full prompt and mask keep positions, token penalties and streaming
+          // consistent. The decoder skips just the matching input tokens.
+          const args = { ...inputs, ...options, past_key_values: past }
+          await generate.model.generate(args)
+        } else {
+          await generate(prompt(data.request), options)
+        }
         if (stop.interrupted) return
         if (summary) send({ type: 'token', id, text: summaryText })
         send({ type: 'done', id })

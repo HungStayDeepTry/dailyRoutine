@@ -13,6 +13,7 @@ interface Props {
   value: DocumentPart | null
   onChange: (data: DocumentPart | null) => void
   speak: (text: string) => void
+  preload: (texts: readonly string[]) => () => void
   cancel: () => void
 }
 
@@ -52,6 +53,7 @@ function Preview({
   close,
   onChange,
   speak,
+  preload,
   cancel,
 }: Omit<Props, 'value'> & { file: File; close: () => void }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy>()
@@ -66,6 +68,29 @@ function Preview({
   const [converted, setConverted] = useState(false)
   const localImage = useRef(localOnly).current || localOnly
   const editor = useRef<HTMLTextAreaElement>(null)
+
+  // Warm just the opening phrase of the visible page or selected excerpt.
+  // The conversation player holds it in memory only.
+  useEffect(() => {
+    const area = editor.current
+    if (!area || busy || task || !text.trim()) return
+    let release: (() => void) | undefined
+    let timer: number
+    function schedule() {
+      window.clearTimeout(timer)
+      release?.()
+      timer = window.setTimeout(() => {
+        release = preload([excerpt()])
+      }, 350)
+    }
+    schedule()
+    area.addEventListener('select', schedule)
+    return () => {
+      area.removeEventListener('select', schedule)
+      window.clearTimeout(timer)
+      release?.()
+    }
+  }, [busy, task, text, preload])
 
   useEffect(() => {
     let disposed = false
@@ -341,7 +366,7 @@ function Preview({
   )
 }
 
-export function Attachment({ localOnly, value, onChange, speak, cancel }: Props) {
+export function Attachment({ localOnly, value, onChange, speak, preload, cancel }: Props) {
   const picker = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const label = value ? 'Chọn tệp thay thế' : 'Đính kèm ảnh hoặc PDF'
@@ -378,6 +403,7 @@ export function Attachment({ localOnly, value, onChange, speak, cancel }: Props)
             }}
             onChange={onChange}
             speak={speak}
+            preload={preload}
             cancel={cancel}
           />,
           document.body,
