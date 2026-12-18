@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   ArrowRight,
   Bookmark,
@@ -13,6 +13,7 @@ import {
   Volume2,
 } from 'lucide-react'
 import { material, type Level, type Phrase, type Quiz, type Stage, type Topic } from './curriculum'
+import { useLessonAudio, type LessonPlayer } from './useLessonAudio'
 import './lessons.css'
 
 export { topics, type Level, type Topic } from './curriculum'
@@ -26,16 +27,17 @@ type LessonProps = {
   level: Level
   kind: 'listening' | 'reading' | 'writing'
   minutes: number
-  speak: (text: string) => void
-  cancel: () => void
+  player: LessonPlayer
+  voice?: 'heart' | 'device'
+  speed: number
   ask: (prompt: string) => Promise<string>
   onDone: (result: LessonResult) => void
   draft: string
   onDraft: (text: string) => void
 }
 
-type ActivityProps = LessonProps & { stage: Stage }
-type Speak = LessonProps['speak']
+type SessionProps = LessonProps & { stage: Stage }
+type ActivityProps = SessionProps & { audio: ReturnType<typeof useLessonAudio> }
 
 const activityNames = {
   listening: 'Nghe hiểu',
@@ -48,12 +50,10 @@ export function Lesson(props: LessonProps) {
   return <Session key={[topic.id, kind, level].join('-')} {...props} stage={material(topic.id, level)} />
 }
 
-function Session(props: ActivityProps) {
-  const { topic, kind, level, minutes, speak, cancel, stage, onDone } = props
+function Session(props: SessionProps) {
+  const { topic, kind, level, minutes, stage, onDone } = props
   const [saved, setSaved] = useState<ReviewItem[]>([])
-  const stopAudio = useRef(cancel)
-  stopAudio.current = cancel
-  useEffect(() => () => stopAudio.current(), [])
+  const audio = useLessonAudio(props.player, props.voice, props.speed)
 
   function togglePhrase(phrase: Phrase) {
     setSaved((current) =>
@@ -64,11 +64,7 @@ function Session(props: ActivityProps) {
   }
 
   const finish = (result: LessonResult) => onDone({ ...result, review: result.review ?? saved })
-  const play: Speak = (text) => {
-    cancel()
-    speak(text)
-  }
-  const activity = { ...props, speak: play, onDone: finish }
+  const activity = { ...props, audio, onDone: finish }
 
   return (
     <div className="lesson-content">
@@ -82,7 +78,7 @@ function Session(props: ActivityProps) {
         <summary>Cụm từ hữu ích {saved.length > 0 && '· Đã chọn ' + saved.length}</summary>
         {stage.phrases.map((phrase) => (
           <div className="lesson-phrase" key={phrase.en}>
-            <button aria-label={'Nghe ' + phrase.en} onClick={() => play(phrase.en)}>
+            <button aria-label={'Nghe ' + phrase.en} onClick={() => audio.speak(phrase.en)}>
               <Volume2 size={18} />
             </button>
             <div>
@@ -150,7 +146,7 @@ export function Coach({
   )
 }
 
-function Writing({ stage, draft, onDraft, onDone, minutes, level, ask, speak }: ActivityProps) {
+function Writing({ stage, draft, onDraft, onDone, minutes, level, ask, audio }: ActivityProps) {
   const text = draft.trim()
   const count = text ? text.split(/\s+/).length : 0
   const extension = minutes >= 7 ? ' Thêm một chi tiết từ trải nghiệm của bạn.' : ''
@@ -190,7 +186,7 @@ function Writing({ stage, draft, onDraft, onDone, minutes, level, ask, speak }: 
       <details className="lesson-sample">
         <summary>Xem câu mẫu</summary>
         <p lang="en">{stage.sample}</p>
-        <button className="lesson-link" onClick={() => speak(stage.sample)}>
+        <button className="lesson-link" onClick={() => audio.speak(stage.sample)}>
           <Volume2 size={17} /> Nghe mẫu
         </button>
       </details>
@@ -273,7 +269,8 @@ async function phraseExercise(props: ActivityProps, previous: string): Promise<E
 }
 
 function Comprehension(props: ActivityProps) {
-  const { stage, kind, minutes, level, cancel, speak, ask, onDone } = props
+  const { stage, kind, minutes, level, audio, ask, onDone } = props
+  const { cancel } = audio
   const listening = kind === 'listening'
   const [{ text, quiz }, setExercise] = useState<Exercise>({
     text: listening ? stage.audio : stage.passage,
@@ -290,6 +287,17 @@ function Comprehension(props: ActivityProps) {
   const checked = results.length > step
   const score = results.filter(Boolean).length
   const last = step === total - 1
+  const target = step === 0 ? text : practice[step - 1]
+  const waiting = audio.preparing === target
+  const playing = audio.playing === target
+  const { prepare } = audio
+  useEffect(() => {
+    if (listening) return prepare(target)
+  }, [listening, prepare, target])
+
+  useEffect(() => {
+    if (listening && step === 0 && playing) setStarted(true)
+  }, [listening, step, playing])
 
   async function newExercise() {
     cancel()
@@ -347,7 +355,7 @@ function Comprehension(props: ActivityProps) {
           Câu {step + 1} / {total}
         </small>
         {listening && (
-          <button className="lesson-link" onClick={cancel}>
+          <button className="lesson-link" disabled={!audio.busy} onClick={cancel}>
             <Square size={13} /> Dừng đọc
           </button>
         )}
@@ -357,13 +365,12 @@ function Comprehension(props: ActivityProps) {
           {listening ? (
             <button
               className="lesson-audio"
-              disabled={generating}
-              onClick={() => {
-                speak(text)
-                setStarted(true)
-              }}
+              disabled={generating || waiting || playing}
+              aria-live="polite"
+              onClick={() => audio.speak(text)}
             >
-              <Headphones size={22} /> {started ? 'Nghe lại' : 'Nghe đoạn tiếng Anh'}
+              <Headphones size={22} />
+              {waiting ? 'Đang chuẩn bị…' : playing ? 'Đang phát' : started ? 'Nghe lại' : 'Nghe đoạn tiếng Anh'}
             </button>
           ) : (
             <p className="lesson-passage" lang="en">
@@ -404,7 +411,7 @@ function Comprehension(props: ActivityProps) {
           key={step}
           sentence={practice[step - 1]}
           listening={listening}
-          speak={speak}
+          audio={audio}
           grade={grade}
         />
       )}
@@ -489,12 +496,12 @@ function Options({
 function Rebuild({
   sentence,
   listening,
-  speak,
+  audio,
   grade,
 }: {
   sentence: string
   listening: boolean
-  speak: Speak
+  audio: ActivityProps['audio']
   grade: (correct: boolean) => void
 }) {
   const [answer, setAnswer] = useState('')
@@ -513,8 +520,14 @@ function Rebuild({
       <h3>{listening ? 'Nghe và chép lại câu' : 'Ghép lại câu theo đoạn đã đọc'}</h3>
       {listening ? (
         <>
-          <button className="lesson-link" onClick={() => speak(sentence)}>
-            <Volume2 size={19} /> Nghe câu
+          <button
+            className="lesson-link"
+            disabled={audio.preparing === sentence || audio.playing === sentence}
+            aria-live="polite"
+            onClick={() => audio.speak(sentence)}
+          >
+            <Volume2 size={19} />
+            {audio.preparing === sentence ? 'Đang chuẩn bị…' : audio.playing === sentence ? 'Đang phát' : 'Nghe câu'}
           </button>
           <textarea
             className="lesson-draft"
