@@ -28,6 +28,7 @@ import {
   durationText,
   cardKey,
   dateKey,
+  type Card,
   type Conversation,
   type Message,
   type Profile,
@@ -44,6 +45,7 @@ type Props = {
   memory: string
   day: string
   settings: () => void
+  settingsOpen?: boolean
   onReset: () => void
   onEnd: (completed: boolean, note: string) => void
 }
@@ -113,10 +115,11 @@ function startConversation(setup: TalkSetup, day: string): Conversation {
     topic: setup.topic,
     mode: setup.mode,
     messages: setup.previous?.messages ?? [],
+    contextCount: setup.previous?.messages.length,
   }
 }
 
-export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }: Props) {
+export function Talk({ profile, initial, memory, day, onEnd, settings, settingsOpen, onReset }: Props) {
   const { status, db, local } = useBook()
   const [practiceOnly, setPracticeOnly] = useState(false)
   const [retryLast, setRetryLast] = useState(false)
@@ -142,14 +145,17 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   const [analysis, setAnalysis] = useState('')
   const [assessing, setAssessing] = useState(false)
   const reference = useRef<{ phrase: string; phones: string } | null>(null)
+  const assessment = useRef<AbortController | null>(null)
+  const samplePlayer = useRef<HTMLAudioElement>(null)
   const [saving, setSaving] = useState<string | null>(null)
-  const [meaning, setMeaning] = useState('')
+  const [meaning, setMeaning] = useState<string | null>(null)
   const [ending, setEnding] = useState(false)
   const controller = useRef<AbortController | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const ended = useRef(0)
   const initialLength = useRef(session.messages.length)
   const started = useRef(0)
+  const paused = useRef(0)
   const latest = useRef(session)
   latest.current = session
   const index = Math.max(0, modes.indexOf(session.mode))
@@ -161,15 +167,25 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     ...profile,
     privateAudio: true,
     online: status.ready,
-    onText: (s, seconds) => void submit(s, seconds),
+    onText: (s, seconds) => void submit(s, seconds ?? 0),
     onInterrupt: stopAnswer,
   })
   const startedChat = session.messages.length > initialLength.current
+  const recording = voice.lastRecording?.text === phrase?.trim() ? voice.lastRecording?.url : null
+  const tooLong = !!phrase && (phrase.trim().length > 120 || phrase.trim().split(/\s+/).length > 12)
   const hasAnswer = session.messages
     .slice(initialLength.current)
     .some((m) => m.role === 'user' && !m.feedback)
   const key = 'chat/' + session.id
   const topic = prompts[index] + ' ' + session.topic
+
+  // A modal blocks the mic controls, so don't keep listening behind it.
+  useEffect(() => {
+    if (settingsOpen || options) {
+      autoRead.current = false
+      voice.stop()
+    }
+  }, [settingsOpen, options, voice.stop])
 
   useEffect(() => {
     if (status.ready || !local.ready || practiceOnly || loading || ending || document || file) return
@@ -224,22 +240,40 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     // A failed warmup is shown by the shared status below. Sending a turn also retries it.
     void prepareAI().catch(() => {})
   }
+  function secondsActive() {
+    if (!started.current) return 0
+    return Math.max(0, Math.floor(((paused.current || Date.now()) - started.current) / 1000))
+  }
   useEffect(() => {
     warmUp()
     const id = window.setInterval(() => {
-      if (started.current) setElapsed(Math.floor((Date.now() - started.current) / 1000))
+      if (started.current && !paused.current) setElapsed(secondsActive())
     }, 1000)
     function saveTime() {
       const chat = latest.current
       if (!completed.current && started.current && chat.messages.length > initialLength.current) {
-        put({ ['time/' + chat.id]: Math.round((Date.now() - started.current) / 1000) })
+        const key = 'time/' + chat.id
+        const seconds = secondsActive()
+        if (getBook()[key]?.value !== seconds) put({ [key]: seconds })
       }
     }
+    function visibilityChanged() {
+      if (window.document.hidden) {
+        if (started.current) paused.current = Date.now()
+        saveTime()
+      } else if (paused.current) {
+        started.current += Date.now() - paused.current
+        paused.current = 0
+      }
+    }
+    window.document.addEventListener('visibilitychange', visibilityChanged)
     window.addEventListener('pagehide', saveTime)
     return () => {
+      window.document.removeEventListener('visibilitychange', visibilityChanged)
       window.removeEventListener('pagehide', saveTime)
       window.clearInterval(id)
       controller.current?.abort()
+      assessment.current?.abort()
       saveTime()
     }
   }, [])
@@ -259,6 +293,10 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     setLoading(false)
     voice.cancel()
   }
+  function interrupt() {
+    if (controller.current && latest.current.messages.at(-1)?.role === 'user') setRetryLast(true)
+    stopAnswer()
+  }
   function save(chat: Conversation) {
     latest.current = chat
     setSession(chat)
@@ -276,15 +314,18 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     if (speakerEnabled.current) voice.unlock()
     if (/check my pronunciation|sửa phát âm|kiểm tra phát âm/i.test(clean)) {
       openPractice([...session.messages].reverse().find((m) => m.role === 'user')?.content || starter[4])
-      setText('')
+      if (seconds === undefined) setText('')
       return
     }
-    const feedback = requested || errors.test(clean)
-    if (practiceOnly && (feedback || file)) {
+    const feedback = requested || (!file && errors.test(clean))
+    // The correction and opening buttons must leave an unsent draft and its
+    // attachment untouched. In particular, don't send the file with feedback.
+    const doc = feedback || opening ? null : file || document
+    if (practiceOnly && (feedback || doc)) {
       setWarning('Hãy thử lại AI để sửa câu hoặc dùng tài liệu.')
       return
     }
-    if (!status.ready && (file || document)?.image) {
+    if (!status.ready && doc?.image) {
       setWarning('Chọn Đọc chữ hoặc Mô tả ảnh trước khi gửi.')
       return
     }
@@ -293,8 +334,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     stopAnswer()
     const abort = new AbortController()
     controller.current = abort
-    const doc = file || document
-    if (file) {
+    if (file && doc) {
       keepDocument(file)
       attach(null)
     }
@@ -304,7 +344,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
       role: 'user',
       content: clean,
       spoken: seconds,
-      file: file?.name,
+      file: doc && file ? file.name : undefined,
       feedback,
     }
     if (seconds && ended.current && session.messages.length)
@@ -316,7 +356,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
       messages: opening ? latest.current.messages : all,
     }
     if (!opening) save(base)
-    if (!seconds && !retry) setText('')
+    if (seconds === undefined && !retry && !opening && !requested) setText('')
     setWarning('')
     setLoading(true)
     autoRead.current = speakerEnabled.current
@@ -326,7 +366,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
       if (abort.signal.aborted) return
       if (keyboardOpen.current) setPartial(value)
       // Keep corrections, pronunciation models and readings intact.
-      if (feedback || isPractice || doc || !autoRead.current) return
+      if (feedback || isPractice || (opening && index >= 5) || doc || !autoRead.current) return
       const stream = value.trimStart()
       while (spokenThrough < stream.length) {
         const phrase = nextPhrase(stream.slice(spokenThrough), !spokenThrough && profile.voice !== 'device')
@@ -376,6 +416,14 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
           answer = material(topics[turn % topics.length].id, profile.level).phrases[0].en
       }
       if (abort.signal.aborted) return
+      if (opening && index >= 5) {
+        // A small model can repeat the role instructions instead of asking
+        // the learner a question. Validate the opening before reading it out.
+        const question = answer.match(/[^.!?\n]{5,180}\?/u)?.[0].trim()
+        answer = question && !/what.s on your mind|how can i help|ready to (start|begin)/i.test(question)
+          ? question
+          : starter[index]
+      }
       const remaining = answer.slice(spokenThrough).trim()
       if (autoRead.current) {
         if (remaining) {
@@ -407,15 +455,26 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     setAnalysis('')
     practice(target.trim().split(/\s+/).slice(0, 12).join(' '))
   }
+  function changePractice(next: string | null) {
+    assessment.current?.abort()
+    samplePlayer.current?.pause()
+    voice.stop()
+    setAssessing(false)
+    setAnalysis('')
+    practice(next)
+  }
   async function analyze() {
-    if (!phrase || !voice.lastRecording) return
+    if (!phrase || !recording) return
+    const request = new AbortController()
+    assessment.current = request
     setAssessing(true)
     try {
-      setAnalysis(await assessPronunciation(phrase, voice.lastRecording, reference))
+      const result = await assessPronunciation(phrase, recording, reference, request.signal)
+      if (!request.signal.aborted) setAnalysis(result)
     } catch (e) {
-      setAnalysis((e as Error).message)
+      if (!request.signal.aborted) setAnalysis((e as Error).message)
     } finally {
-      setAssessing(false)
+      if (!request.signal.aborted) setAssessing(false)
     }
   }
   async function finish() {
@@ -426,8 +485,12 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     stopAnswer()
     const chat = latest.current
     if (startedChat && hasAnswer) {
-      const summary = (chat.topic || chat.mode) + ' · ' + chat.messages.length + ' tin nhắn'
-      if (!initial.routine) put({ ['time/' + chat.id]: elapsed })
+      const count = chat.messages.length - initialLength.current
+      const summary = (chat.topic || chat.mode) + ' · ' + count + ' tin nhắn'
+      const timeKey = 'time/' + chat.id
+      // A completed routine accounts for this time in the lesson itself.
+      if (!initial.routine) put({ [timeKey]: secondsActive() })
+      else if (getBook()[timeKey]?.value != null) put({ [timeKey]: null })
       if ((status.ready || local.ready) && !chat.demo) {
         void askAI({
           messages: chat.messages.slice(-60),
@@ -449,11 +512,14 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   function reset(mode: string, topic: string) {
     stopAnswer()
     voice.stop()
-    if (startedChat && hasAnswer) put({ ['time/' + session.id]: elapsed })
+    if (startedChat && hasAnswer) put({ ['time/' + session.id]: secondsActive() })
+    voice.clearRecording()
+    reference.current = null
     lastSpeech.current = null
     setSession(startConversation({ topic, mode }, day))
     initialLength.current = 0
     started.current = 0
+    paused.current = 0
     setElapsed(0)
     setText('')
     keepDocument(null)
@@ -468,6 +534,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     voice.cancel()
   }
   function listen(s: string) {
+    samplePlayer.current?.pause()
     silenceReply()
     const last = lastSpeech.current
     if (last?.answer === s) last.parts.forEach(voice.speak)
@@ -491,13 +558,22 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     setShowText(!showText)
   }
   function openWithAI() {
-    const prompt =
-      index === 0 && !session.topic
-        ? 'Ask me one short, casual question about my day. Say only the question.'
-        : 'Start our conversation with one short line in character. Say only your line.'
+    const subject = session.topic
+    const prompt = [
+      'Ask me one short, casual question about ' + (subject || 'my day') + '. Say only the question.',
+      'Start our conversation with one short line in character. Say only your line.',
+      'Give me one everyday problem in one short sentence and ask what I would say.',
+      'Say one short, natural English sentence for me to repeat. Say only the sentence.',
+      'Give one short English phrase to pronounce. Say only the phrase.',
+      'Ask a single yes-or-no debate question about ' + (subject || 'the four-day work week') + '. Return only the question.',
+      'Ask me a specific job interview question about ' + (subject || 'a challenge I overcame at work') + '. Return only the question.',
+    ][index]
     void submit(prompt, undefined, false, true)
   }
   const lastAnswer = session.messages.findLast((m) => m.role === 'assistant')
+  const practiceMessage = showText ? session.messages.at(-1) : lastAnswer
+  const practiceText = practiceMessage ? spokenText(practiceMessage) : starter[isPractice ? index : 4]
+  const savedCard = saving !== null ? db[cardKey(saving)]?.value as Card | undefined : undefined
   const talking = voice.speaking || loading
   const callStatus = voice.speaking
     ? voice.status
@@ -537,7 +613,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
           {!showText && (
             <div className="call-actions">
               {talking ? (
-                <button className="pill" onClick={stopAnswer}>
+                <button className="pill" onClick={interrupt}>
                   <CircleStop size={16} /> Ngắt lời
                 </button>
               ) : !speakOn ? (
@@ -588,9 +664,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
           {!showText && (
             <button
               className="text-link"
-              onClick={() =>
-                openPractice(isPractice ? starter[index] : lastAnswer?.content || starter[4])
-              }
+              onClick={() => openPractice(practiceText)}
             >
               <AudioLines size={16} /> Phát âm
             </button>
@@ -650,11 +724,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             <div className="chat-tools">
               <button
                 className="text-link"
-                onClick={() =>
-                  openPractice(
-                    isPractice ? starter[index] : session.messages.at(-1)?.content || starter[4],
-                  )
-                }
+                onClick={() => openPractice(practiceText)}
               >
                 <AudioLines size={16} />
                 Phát âm
@@ -698,18 +768,18 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
                   <button title="Nghe mẫu" aria-label="Nghe mẫu" onClick={() => listen(spokenText(m))}>
                     <Volume2 size={15} />
                   </button>
-                  <button title="Nói lại" aria-label="Nói lại" onClick={() => openPractice(m.content)}>
+                  <button title="Nói lại" aria-label="Nói lại" onClick={() => openPractice(spokenText(m))}>
                     <Mic size={15} />
                   </button>
                   <button
                     title="Lưu vào sổ tay"
                     aria-label="Lưu vào sổ tay"
                     onClick={() => {
-                      setMeaning('')
-                      setSaving(m.content)
+                      setMeaning(null)
+                      setSaving(spokenText(m))
                     }}
                   >
-                    {db[cardKey(m.content)]?.value ? <Check size={15} /> : <Bookmark size={15} />}
+                    {db[cardKey(spokenText(m))]?.value ? <Check size={15} /> : <Bookmark size={15} />}
                   </button>
                 </div>
               </div>
@@ -754,13 +824,13 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             className="composer"
             onSubmit={(e) => {
               e.preventDefault()
-              if (loading) stopAnswer()
-              else void submit(text || (file ? 'Please read this aloud.' : ''))
+              if (loading) interrupt()
+              else void submit(text.trim() || (file ? 'Please read this aloud.' : ''))
             }}
           >
             <Attachment
               localOnly={!status.ready}
-              value={file}
+              value={file || document}
               onChange={attach}
               speak={listen}
               preload={voice.preload}
@@ -830,13 +900,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
         </Modal>
       )}
       {phrase !== null && (
-        <Modal
-          title="Luyện phát âm"
-          close={() => {
-            voice.stop()
-            practice(null)
-          }}
-        >
+        <Modal title="Luyện phát âm" close={() => changePractice(null)}>
           <h2>Luyện phát âm</h2>
           <div className="preferences">
             <label>
@@ -844,40 +908,44 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
               <textarea
                 rows={2}
                 value={phrase}
-                onChange={(e) => {
-                  practice(e.target.value)
-                  setAnalysis('')
-                }}
+                disabled={voice.recordingSample}
+                onChange={(e) => changePractice(e.target.value)}
               />
             </label>
+            {tooLong && <small role="alert">Hãy rút gọn câu còn tối đa 12 từ và 120 ký tự để thu âm.</small>}
             <div className="line">
-              <button className="pill" onClick={() => listen(phrase)}>
+              <button
+                className="pill"
+                disabled={voice.recordingSample || !phrase.trim()}
+                onClick={() => voice.speaking ? voice.cancel() : listen(phrase)}
+              >
                 <Volume2 size={17} />
-                Nghe mẫu
+                {voice.speaking ? 'Dừng đọc' : 'Nghe mẫu'}
               </button>
               <button
                 className="primary"
-                disabled={assessing || voice.recordingSample || !phrase.trim()}
+                disabled={assessing || voice.recordingSample || !phrase.trim() || tooLong}
                 onClick={async () => {
+                  samplePlayer.current?.pause()
                   setAnalysis('')
                   try {
-                    await voice.recordSample()
+                    await voice.recordSample(phrase)
                   } catch (e) {
                     setAnalysis((e as Error).message)
                   }
                 }}
               >
                 <Mic size={16} />
-                {voice.recordingSample ? 'Đang thu…' : 'Thu 5 giây'}
+                {voice.recordingSample ? voice.status : 'Thu 5 giây'}
               </button>
             </div>
-            {voice.lastRecording && (
+            {recording && !voice.recordingSample && (
               <>
-                <audio controls src={voice.lastRecording} />
+                <audio controls ref={samplePlayer} src={recording} onPlay={voice.cancel} />
                 <small>
                   Phân tích trên thiết bị. Lần đầu cần tải mô hình âm vị khoảng 175 MB và giọng Kokoro.
                 </small>
-                <button className="pill" disabled={assessing || voice.recordingSample} onClick={analyze}>
+                <button className="pill" disabled={assessing || tooLong} onClick={analyze}>
                   {assessing ? 'Đang phân tích…' : 'So sánh với giọng mẫu'}
                 </button>
               </>
@@ -893,11 +961,14 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             className="preferences"
             onSubmit={(e) => {
               e.preventDefault()
+              const key = cardKey(saving)
+              const existing = getBook()[key]?.value as Card | undefined
               put({
-                [cardKey(saving)]: {
+                [key]: {
+                  ...existing,
                   en: saving.trim(),
-                  vi: meaning.trim() || 'Câu đã lưu trong hội thoại',
-                  due: dateKey(),
+                  vi: meaning?.trim() || existing?.vi || 'Câu đã lưu trong hội thoại',
+                  due: existing?.due || dateKey(),
                 },
               })
               setSaving(null)
@@ -909,7 +980,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             </label>
             <label>
               Ghi chú hoặc nghĩa tiếng Việt
-              <input value={meaning} onChange={(e) => setMeaning(e.target.value)} />
+              <input value={meaning ?? savedCard?.vi ?? ''} onChange={(e) => setMeaning(e.target.value)} />
             </label>
             <button className="primary" disabled={!saving.trim()}>
               Lưu lại

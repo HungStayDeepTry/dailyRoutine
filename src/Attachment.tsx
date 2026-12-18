@@ -222,6 +222,12 @@ function Preview({
     setPage(next)
   }
 
+  function analyzeImage(next: VisionTask) {
+    // Analysis can replace the excerpt and hides its playback controls.
+    cancel()
+    setTask(next)
+  }
+
   function excerpt() {
     const area = editor.current
     if (area && area.selectionEnd > area.selectionStart) {
@@ -308,10 +314,10 @@ function Preview({
                 </>
               ) : (
                 <>
-                  <button className="pill" type="button" onClick={() => setTask('<OCR>')}>
+                  <button className="pill" type="button" onClick={() => analyzeImage('<OCR>')}>
                     Đọc chữ
                   </button>
-                  <button className="pill" type="button" onClick={() => setTask('<CAPTION>')}>
+                  <button className="pill" type="button" onClick={() => analyzeImage('<CAPTION>')}>
                     Mô tả ảnh
                   </button>
                 </>
@@ -330,12 +336,15 @@ function Preview({
               aria-label="Nội dung cần đính kèm"
               value={text}
               maxLength={maxText}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                if (!e.target.value.trim()) cancel()
+                setText(e.target.value)
+              }}
             />
           </>
         )}
         <div className="attach-actions">
-          {text && !task && (
+          {text.trim() && !task && (
             <>
               <button
                 className="text-link"
@@ -388,7 +397,10 @@ export function Attachment({ localOnly, value, onChange, speak, preload, cancel 
         accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,.pdf"
         onChange={(e) => {
           const selected = e.target.files?.[0]
-          if (selected) setFile(selected)
+          if (selected) {
+            cancel()
+            setFile(selected)
+          }
           e.target.value = ''
         }}
       />

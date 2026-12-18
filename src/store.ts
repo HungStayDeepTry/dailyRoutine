@@ -84,9 +84,13 @@ export const onPages = import.meta.env.MODE === 'pages'
 const guestKey = onPages ? import.meta.env.BASE_URL + 'daily-english.v1' : 'daily-english.v1'
 let storageKey = guestKey
 let notice = ''
+let cacheFailed = false
+let cachedText: string | null = null
 function readCached(key: string): Notebook {
   try {
-    return decodeNotebook(JSON.parse(localStorage.getItem(key) || '{}'))
+    const raw = localStorage.getItem(key)
+    if (key === storageKey) cachedText = raw
+    return decodeNotebook(JSON.parse(raw || '{}'))
   } catch {
     notice = 'Chưa đọc được dữ liệu trên máy. Kiểm tra quyền lưu trữ của trình duyệt.'
     return {}
@@ -105,7 +109,18 @@ let status: Status = { ready: false, sync: false, used: 0, limit: 10000 }
 let local = idle
 function currentSnapshot() {
   const hasGuestData = guestKeys?.some((key) => !Object.hasOwn(notebook, key)) ?? false
-  return { db: notebook, status, notice, local, account, syncState, hasGuestData }
+  const warning = cacheFailed
+    ? 'Chưa lưu được trên máy. Kiểm tra dung lượng và quyền lưu trữ của trình duyệt.'
+    : ''
+  return {
+    db: notebook,
+    status,
+    local,
+    account,
+    syncState,
+    hasGuestData,
+    notice: [notice, warning].filter(Boolean).join(' '),
+  }
 }
 let snapshot = currentSnapshot()
 const listeners = new Set<() => void>()
@@ -115,9 +130,12 @@ let timer: number
 function publish(save = false) {
   if (save && !signedOut) {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(notebook))
+      const raw = JSON.stringify(notebook)
+      localStorage.setItem(storageKey, raw)
+      cachedText = raw
+      cacheFailed = false
     } catch {
-      notice = 'Máy thiếu dung lượng. Hãy xóa bớt lịch sử trò chuyện.'
+      cacheFailed = true
     }
   }
   snapshot = currentSnapshot()
@@ -145,6 +163,14 @@ function scheduleSync() {
 }
 export function put(changes: Record<string, RecordValue>) {
   if (signedOut) return
+  // A resumed tab may write before it receives queued storage events.
+  // Merge the latest persisted edits before replacing the whole notebook.
+  try {
+    const raw = localStorage.getItem(storageKey)
+    if (raw && raw !== cachedText) merge(decodeNotebook(JSON.parse(raw)))
+  } catch {
+    // Retain in-memory work. publish() also reports failed writes.
+  }
   const next = { ...notebook }
   for (const [key, value] of Object.entries(changes))
     next[key] = { value, at: Math.max(Date.now(), (next[key]?.at || 0) + 1) }
@@ -154,19 +180,26 @@ export function put(changes: Record<string, RecordValue>) {
   scheduleSync()
 }
 
+// Separate tabs and devices can edit the same key in the same millisecond.
+// Resolve ties identically in both directions and never resurrect a deletion.
+function newer(entry: Notebook[string], current: Notebook[string] | undefined) {
+  if (!current) return true
+  if (entry.at !== current.at) return entry.at > current.at
+  if (entry.value === current.value || current.value === null) return false
+  return entry.value === null || JSON.stringify(entry.value) > JSON.stringify(current.value)
+}
+
 function merge(other: Notebook) {
   const merged = { ...notebook }
   let changed = false
   for (const [key, entry] of Object.entries(other)) {
-    if (!Object.hasOwn(merged, key) || entry.at > merged[key].at) {
+    if (newer(entry, merged[key])) {
       merged[key] = entry
       changed = true
     }
   }
-  if (changed) {
-    notebook = merged
-    publish(true)
-  }
+  if (changed) notebook = merged
+  return changed
 }
 window.addEventListener('storage', (e) => {
   if (signedOut) return
@@ -182,7 +215,7 @@ window.addEventListener('storage', (e) => {
       if (!syncing) syncState = 'idle'
       if (document.hasFocus()) scheduleSync()
     }
-    merge(other)
+    if (merge(other)) publish(true)
   } catch {
     notice = 'Dữ liệu từ thẻ khác bị hỏng. Đã giữ tiến độ hiện tại.'
     publish()
@@ -208,9 +241,12 @@ export async function initializeAccount() {
   if (!account) return
   window.addEventListener('online', synchronize)
   window.addEventListener('focus', () => {
-    if (!syncing && Date.now() - lastSync > 30_000) void synchronize()
+    if (!syncing && (syncState !== 'synced' || Date.now() - lastSync > 30_000)) void synchronize()
   })
-  void synchronize()
+  // On a fresh device, starting a lesson with the default plan before the
+  // first read can overwrite today's existing plan on the other device.
+  if (!Object.keys(notebook).length) await synchronize()
+  else void synchronize()
 }
 
 function guestRecords(): Notebook {
@@ -226,12 +262,14 @@ export async function importGuest(): Promise<boolean> {
   return queueSync(guest)
 }
 
-export async function flushAccount(): Promise<boolean> {
-  if (!account) return true
+export async function flushAccount() {
+  if (!account) return 'synced'
   window.clearTimeout(timer)
+  const alreadySyncing = !!syncing
   while (syncing) await syncing
-  if (syncState !== 'synced') await synchronize()
-  return syncState === 'synced'
+  if (syncState === 'idle' || (!alreadySyncing && syncState === 'error')) await synchronize()
+  if (syncState === 'synced') return 'synced'
+  return cacheFailed ? 'unsaved' : 'cached'
 }
 
 export function clearSyncedCache() {
@@ -251,7 +289,7 @@ export function clearSyncedCache() {
 async function readRemote(): Promise<{ state: unknown; version: number }> {
   if (onPages) {
     if (!account || signedOut) throw Error()
-    return (await import('./google')).readBook(account.id)
+    return withDeadline((await import('./google')).readBook(account.id))
   }
   const r = await fetch('/api/state', { cache: 'no-store', signal: AbortSignal.timeout(15000) })
   if (!r.ok) throw Error()
@@ -261,7 +299,7 @@ async function readRemote(): Promise<{ state: unknown; version: number }> {
 async function writeRemote(state: Notebook, version: number) {
   if (onPages) {
     if (!account || signedOut) throw Error()
-    return (await import('./google')).writeBook(account.id, state, version)
+    return withDeadline((await import('./google')).writeBook(account.id, state, version))
   }
   const saved = await fetch('/api/state', {
     method: 'PUT',
@@ -272,10 +310,22 @@ async function writeRemote(state: Notebook, version: number) {
   return saved.status
 }
 
+// Lite reads and transactions have no AbortSignal. Bound the UI wait just
+// like the HTTP backend. A late write is still guarded by the version check.
+async function withDeadline<T>(operation: Promise<T>): Promise<T> {
+  let timeout: number | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timeout = window.setTimeout(() => reject(new Error('Sync timeout')), 15_000)
+  })
+  try {
+    return await Promise.race([operation, deadline])
+  } finally {
+    window.clearTimeout(timeout)
+  }
+}
+
 function hasNewer(source: Notebook, target: Notebook) {
-  return Object.entries(source).some(
-    ([key, entry]) => !Object.hasOwn(target, key) || entry.at > target[key].at,
-  )
+  return source !== target && Object.entries(source).some(([key, entry]) => newer(entry, target[key]))
 }
 
 // Changes to separate lessons, cards or conversations merge independently. A deletion is a timestamped tombstone.
@@ -288,9 +338,10 @@ async function syncBook(guest?: Notebook): Promise<boolean> {
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       pending = false
+      if (account && navigator.onLine === false) throw Error()
       const { state, version } = await readRemote()
       const remote = decodeNotebook(state ?? {}, !!account)
-      merge(remote)
+      if (merge(remote)) publish(true)
       // A retry must reconsider every guest key against the latest remote
       // data, including tombstones. Only persist the import after success.
       const outgoing = guest ? { ...guest, ...notebook } : notebook
@@ -319,7 +370,7 @@ async function syncBook(guest?: Notebook): Promise<boolean> {
     syncState = 'error'
     notice = guest
       ? 'Chưa nhập được tiến độ. Dữ liệu khách vẫn còn trên máy. Anh có thể thử lại.'
-      : 'Đồng bộ tạm dừng. Dữ liệu được giữ trên máy, sẽ thử lại khi có kết nối.'
+      : 'Đồng bộ tạm dừng. Kiểm tra kết nối và thử lại trong Cài đặt.'
     publish()
     return false
   }

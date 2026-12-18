@@ -113,13 +113,13 @@ export function AccountPanel({ warnOnSwitch }: { warnOnSwitch: boolean }) {
     setError('')
     setPending('logout')
     try {
-      if (
-        !(await flushAccount()) &&
-        !window.confirm(
-          'Một số thay đổi chưa đồng bộ và chỉ có trên máy này. Đăng nhập lại bằng cùng tài khoản để đồng bộ tiếp. Vẫn đăng xuất?',
-        )
-      )
-        return
+      const result = await flushAccount()
+      if (result !== 'synced') {
+        const warning = result === 'unsaved'
+          ? 'Một số thay đổi chưa đồng bộ và chưa lưu được trên máy. Nếu đăng xuất, anh sẽ mất những thay đổi này. Vẫn đăng xuất?'
+          : 'Một số thay đổi chưa đồng bộ và chỉ có trên máy này. Đăng nhập lại bằng cùng tài khoản để đồng bộ tiếp. Vẫn đăng xuất?'
+        if (!window.confirm(warning)) return
+      }
       await (await import('./google')).logoutGoogle()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Chưa đăng xuất được. Vui lòng thử lại.')
