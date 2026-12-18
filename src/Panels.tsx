@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   Bookmark,
@@ -13,7 +13,6 @@ import {
   Search,
   Sparkles,
   Trash2,
-  Volume2,
 } from 'lucide-react'
 import { Modal, Week } from './App'
 import { AccountPanel } from './Account'
@@ -39,6 +38,7 @@ import {
   type Profile,
 } from './data'
 import { material, topics, type Level, type Topic } from './lessons/curriculum'
+import { ListenButton } from './lessons'
 import { askAI, checkStatus, onPages, put, releaseEngine, useBook } from './store'
 import type { TalkSetup } from './Talk'
 import type { useVoice } from './voice'
@@ -183,13 +183,28 @@ export function Settings({
   )
 }
 
-export function WordCard({ topic, level, player }: { topic: Topic; level: Level; player: Player }) {
+export function WordCard({
+  topic,
+  level,
+  player,
+  active,
+}: {
+  topic: Topic
+  level: Level
+  player: Player
+  active: boolean
+}) {
   const { db } = useBook()
   const [i, setIndex] = useState(0)
   const phrases = material(topic.id, level).phrases
   const card = phrases[i % phrases.length]
   const key = cardKey(card.en)
   const saved = !!db[key]?.value
+  const { preload } = player
+  const next = phrases[(i + 1) % phrases.length]
+  useEffect(() => {
+    if (active) return preload([card.en, next.en])
+  }, [active, card.en, next.en, preload])
   return (
     <section className="box phrase">
       <div className="row">
@@ -204,19 +219,27 @@ export function WordCard({ topic, level, player }: { topic: Topic; level: Level;
       </div>
       <div className="row">
         <h3 lang="en">{card.en}</h3>
-        <button
+        <ListenButton
           className="icon"
-          aria-label="Nghe phát âm"
-          onClick={() => {
+          label="Nghe phát âm"
+          size={19}
+          active={active && player.speaking}
+          playing={player.playing}
+          cancel={player.cancel}
+          play={() => {
             player.cancel()
             player.speak(card.en)
           }}
-        >
-          <Volume2 size={19} />
-        </button>
+        />
       </div>
       <p>{card.vi}</p>
-      <button className="text-link" onClick={() => setIndex(i + 1)}>
+      <button
+        className="text-link"
+        onClick={() => {
+          player.cancel()
+          setIndex(i + 1)
+        }}
+      >
         Cụm tiếp theo <ArrowRight size={16} />
       </button>
       {player.error && <small>{player.error}</small>}
@@ -479,6 +502,7 @@ export function Progress({
   due,
   review,
   player,
+  active,
 }: {
   day: string
   profile: Profile
@@ -487,6 +511,7 @@ export function Progress({
   due: Card[]
   review: () => void
   player: Player
+  active: boolean
 }) {
   const { db } = useBook()
   const [page, setPage] = useState(0)
@@ -496,14 +521,50 @@ export function Progress({
   const [saved, setSaved] = useState(false)
   const entries = list<Entry>(db, 'done')
   const chats = list<Conversation>(db, 'chat')
-  const cards = list<Card>(db, 'card')
+  const cards = useMemo(() => list<Card>(db, 'card'), [db])
+  const [listening, setListening] = useState('')
+  const records = useRef<HTMLElement>(null)
+  const { preload } = player
+  useEffect(() => {
+    if (!active || page !== 2 || !records.current || !cards.length) return
+    if (typeof IntersectionObserver === 'undefined') {
+      return preload(cards.slice(0, 4).map((card) => card.en))
+    }
+    // Follow the visible notebook entries instead of synthesizing a large collection.
+    const visible = new Set<number>()
+    let release: (() => void) | undefined
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const index = Number(entry.target.getAttribute('data-card-index'))
+        if (entry.isIntersecting) visible.add(index)
+        else visible.delete(index)
+      }
+      release?.()
+      const indices = [...visible].sort((a, b) => a - b).slice(0, 4)
+      if (indices.length) release = preload(indices.map((index) => cards[index].en))
+    })
+    records.current.querySelectorAll('[data-card-index]').forEach((row) => observer.observe(row))
+    return () => {
+      observer.disconnect()
+      observer.takeRecords()
+      release?.()
+    }
+  }, [active, page, cards, preload])
   return (
     <>
       <LearningStats day={day} profile={profile} />
-      <section className="box records">
+      <section className="box records" ref={records}>
         <div className="filters">
           {['Bài đã học', 'Hội thoại', 'Sổ tay (' + cards.length + ')', 'Trí nhớ AI'].map((t, i) => (
-            <button key={t} aria-pressed={i === page} className="pill" onClick={() => setPage(i)}>
+            <button
+              key={t}
+              aria-pressed={i === page}
+              className="pill"
+              onClick={() => {
+                if (i !== page) player.cancel()
+                setPage(i)
+              }}
+            >
               {t}
             </button>
           ))}
@@ -555,27 +616,32 @@ export function Progress({
             ) : (
               <p>Bấm biểu tượng lưu trong bài học để thêm cụm từ.</p>
             )}
-            {cards.map((c) => (
-              <div className="row record" key={c.en}>
+            {cards.map((c, index) => (
+              <div className="row record" key={c.en} data-card-index={index}>
                 <span className="grow pre">
                   <b>{c.en}</b>
                   <p>{c.vi}</p>
                   <small>{due.includes(c) ? 'Đến hạn ôn' : reviewTime(c)}</small>
                 </span>
-                <button
+                <ListenButton
                   className="icon"
-                  aria-label="Nghe mẫu"
-                  onClick={() => {
+                  label="Nghe mẫu"
+                  active={active && player.speaking && listening === c.en}
+                  playing={player.playing}
+                  cancel={player.cancel}
+                  play={() => {
                     player.cancel()
+                    setListening(c.en)
                     player.speak(c.en)
                   }}
-                >
-                  <Volume2 size={18} />
-                </button>
+                />
                 <button
                   className="icon"
                   aria-label="Bỏ lưu"
-                  onClick={() => put({ [cardKey(c.en)]: null })}
+                  onClick={() => {
+                    if (listening === c.en) player.cancel()
+                    put({ [cardKey(c.en)]: null })
+                  }}
                 >
                   <Trash2 size={18} />
                 </button>

@@ -33,6 +33,7 @@ import {
   type Profile,
 } from './data'
 import { assessPronunciation, prepareVoice, useVoice } from './voice'
+import { prepareTurn } from './local'
 import { Attachment, type DocumentPart } from './Attachment'
 import './talk.css'
 
@@ -74,22 +75,29 @@ const nextQuestions = [
 const errors =
   /correct (?:me|my|the)|review (?:our|my)|any mistakes|sửa (?:câu|giúp|lỗi|cho)|góp ý|nói .*tự nhiên|say .*more naturally|check my (?:english|grammar)/i
 
-// Both chat backends stream a growing prefix. Wait for whitespace so a decimal,
-// a split token or punctuation inside a word can't trigger playback.
-function firstPhrase(text: string) {
-  const breaks =
-    /[.!?,;:]+[”"')]*(?=\s)|\s+(?=(?:and|but|or|because|so|while|before|after|when|if|instead|then|to|with|for|in|at|on|from|\d+\.)\s)/gi
+// Start on a natural phrase, then stream whole sentences for steadier prosody.
+// Require whitespace so split tokens and decimal points never end a sentence.
+function nextPhrase(text: string, first: boolean) {
+  const breaks = first
+    ? /[.!?,;:]+[”"')]*(?=\s)|\s+(?=(?:and|but|or|because|so|while|before|after|when|if|instead|then|to|with|for|in|at|on|from|around|near|by|\d+\.)\s)/gi
+    : /[.!?]+[”"')]*(?=\s)/g
   for (const match of text.matchAll(breaks)) {
     const phrase = text.slice(0, match.index + match[0].length)
     if (!/\p{L}/u.test(phrase) || /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|etc)|\b[A-Za-z])\.$/i.test(phrase))
       continue
-    const continuation = text.slice(phrase.length)
-    const words = phrase.trim().split(/\s+/).length
     if (/[.!?]/.test(match[0])) return phrase
-    if (/^(?:to|with|for|in|at|on|from)\s/i.test(continuation) && words < 7) continue
-    if (words >= 4) return phrase
+    const words = phrase.trim().split(/\s+/).length
+    if (/^to\s/i.test(text.slice(phrase.length)) && words < 7) continue
+    if (words >= 4 || (words >= 3 && /[,;:]/.test(match[0]))) return phrase
   }
   return ''
+}
+
+function spokenText(message: Message) {
+  // A feedback bubble can include the learner's original quoted mistake.
+  return message.role === 'assistant' && message.feedback
+    ? message.content.split('”\n\n').at(-1)!
+    : message.content
 }
 
 function feedbackTarget(history: Message[], request: string) {
@@ -133,6 +141,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   const [phrase, practice] = useState<string | null>(null)
   const [analysis, setAnalysis] = useState('')
   const [assessing, setAssessing] = useState(false)
+  const reference = useRef<{ phrase: string; phones: string } | null>(null)
   const [saving, setSaving] = useState<string | null>(null)
   const [meaning, setMeaning] = useState('')
   const [ending, setEnding] = useState(false)
@@ -150,6 +159,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   const intro = match && index === 1 && match.id !== 'coffee' ? example : starter[index]
   const voice = useVoice({
     ...profile,
+    privateAudio: true,
     online: status.ready,
     onText: (s, seconds) => void submit(s, seconds),
     onInterrupt: stopAnswer,
@@ -159,8 +169,39 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     .slice(initialLength.current)
     .some((m) => m.role === 'user' && !m.feedback)
   const key = 'chat/' + session.id
+  const topic = prompts[index] + ' ' + session.topic
+
+  useEffect(() => {
+    if (status.ready || !local.ready || practiceOnly || loading || ending || document || file) return
+    // While the learner listens, process the four known messages of the next
+    // five-message window. The actual question is always handled on submit.
+    const timer = window.setTimeout(() => {
+      prepareTurn({
+        mode: 'talk', topic, level: profile.level, memory,
+        messages: session.messages.slice(-4),
+      })
+    }, session.messages.length ? 450 : 0)
+    return () => window.clearTimeout(timer)
+  }, [status.ready, local.ready, practiceOnly, loading, ending, document, file, topic, profile.level, memory, session])
+
+  useEffect(() => () => prepareTurn(null), [])
 
   const completed = useRef(false)
+  const sample = phrase ?? (practiceOnly && !session.messages.length && speakOn ? intro : '')
+  const canPreload = !voice.active && !voice.recordingSample && !loading && !assessing && !ending
+  useEffect(() => {
+    if (!sample.trim() || sample.length > 220 || !canPreload || profile.voice === 'device') return
+    // Let edits settle before warming a pronunciation model in the session's RAM.
+    let cancel: (() => void) | undefined
+    const timer = window.setTimeout(() => {
+      cancel = voice.preload([sample], true)
+    }, 180)
+    return () => {
+      window.clearTimeout(timer)
+      cancel?.()
+    }
+  }, [sample, canPreload, profile.voice, voice.preload])
+
   useEffect(() => {
     let active = true
     const natural = profile.voice !== 'device'
@@ -211,6 +252,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   }, [session, partial, warning, loading, showText])
 
   function stopAnswer() {
+    autoRead.current = false
     controller.current?.abort()
     controller.current = null
     setPartial('')
@@ -279,18 +321,21 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     setLoading(true)
     autoRead.current = speakerEnabled.current
     const parts: string[] = []
-    let spokenPrefix = ''
+    let spokenThrough = 0
     const update = (value: string) => {
       if (abort.signal.aborted) return
       if (keyboardOpen.current) setPartial(value)
       // Keep corrections, pronunciation models and readings intact.
-      if (spokenPrefix || feedback || isPractice || doc || !autoRead.current) return
-      spokenPrefix = firstPhrase(value.trimStart())
-      if (spokenPrefix) {
+      if (feedback || isPractice || doc || !autoRead.current) return
+      const stream = value.trimStart()
+      while (spokenThrough < stream.length) {
+        const phrase = nextPhrase(stream.slice(spokenThrough), !spokenThrough && profile.voice !== 'device')
+        if (!phrase) break
+        spokenThrough += phrase.length
         // A comma keeps the voice in mid-sentence at a conjunction.
-        const first = /\s$/.test(spokenPrefix) ? spokenPrefix.trimEnd() + ',' : spokenPrefix
-        parts.push(first)
-        voice.speak(first)
+        const part = phrase.trim() + (/\s$/.test(phrase) ? ',' : '')
+        parts.push(part)
+        voice.speak(part)
       }
     }
     try {
@@ -307,12 +352,13 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
                   target.slice(-12000),
               },
             ]
-          : all.slice(-80)
+          // A live turn uses at most 10 messages in the cloud and 5 on the device.
+          : all.slice(feedback ? -80 : -10)
         answer = await askAI(
           {
             mode: feedback ? 'feedback' : 'talk',
             level: profile.level,
-            topic: feedback ? session.topic : prompts[index] + ' ' + session.topic,
+            topic: feedback ? session.topic : topic,
             memory: feedback ? '' : memory,
             messages: selection,
             context: doc?.context,
@@ -330,7 +376,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
           answer = material(topics[turn % topics.length].id, profile.level).phrases[0].en
       }
       if (abort.signal.aborted) return
-      const remaining = answer.slice(spokenPrefix.length).trim()
+      const remaining = answer.slice(spokenThrough).trim()
       if (autoRead.current) {
         if (remaining) {
           parts.push(remaining)
@@ -342,7 +388,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
       save({ ...base, messages: [...base.messages, { role: 'assistant', content: answer, feedback }] })
     } catch (error) {
       if (!abort.signal.aborted) {
-        if (spokenPrefix && autoRead.current) voice.cancel()
+        if (spokenThrough && autoRead.current) voice.cancel()
         setWarning((error as Error).message)
         setRetryLast(!opening)
       }
@@ -365,7 +411,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     if (!phrase || !voice.lastRecording) return
     setAssessing(true)
     try {
-      setAnalysis(await assessPronunciation(phrase, voice.lastRecording))
+      setAnalysis(await assessPronunciation(phrase, voice.lastRecording, reference))
     } catch (e) {
       setAnalysis((e as Error).message)
     } finally {
@@ -497,16 +543,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
               ) : !speakOn ? (
                 <span>Loa đang tắt</span>
               ) : lastAnswer ? (
-                <button
-                  className="pill"
-                  onClick={() =>
-                    listen(
-                      lastAnswer.feedback
-                        ? lastAnswer.content.split('”\n\n').at(-1)!
-                        : lastAnswer.content,
-                    )
-                  }
-                >
+                <button className="pill" onClick={() => listen(spokenText(lastAnswer))}>
                   <RotateCcw size={15} /> Nghe lại
                 </button>
               ) : (
@@ -658,7 +695,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
                   {m.content}
                 </div>
                 <div className="message-actions">
-                  <button title="Nghe mẫu" aria-label="Nghe mẫu" onClick={() => listen(m.content)}>
+                  <button title="Nghe mẫu" aria-label="Nghe mẫu" onClick={() => listen(spokenText(m))}>
                     <Volume2 size={15} />
                   </button>
                   <button title="Nói lại" aria-label="Nói lại" onClick={() => openPractice(m.content)}>
@@ -726,6 +763,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
               value={file}
               onChange={attach}
               speak={listen}
+              preload={voice.preload}
               cancel={silenceReply}
             />
             <textarea
