@@ -11,7 +11,7 @@ interface Call {
   player: Playback
   onStatus: (label: string) => void
   onText: (text: string, seconds?: number) => void
-  onClip: (file: Blob) => void
+  onClip: (file: Blob, text: string) => void
   onInterrupt: () => void
   onError: (message: string) => void
   onUnavailable?: () => void
@@ -112,7 +112,6 @@ export async function listenWithVad(call: Call, onDevice = false) {
       const toWav = (part: Float32Array) =>
         new Blob([utils.encodeWAV(part, 1, 16000, 1, 16)], { type: 'audio/wav' })
       const clip = toWav(audio)
-      call.onClip(clip)
       call.onStatus('Đang nhận diện lời nói')
       // Preserve utterance order and keep each upload below the server limit.
       transcription = transcription
@@ -132,6 +131,7 @@ export async function listenWithVad(call: Call, onDevice = false) {
           const text = parts.join(' ').trim()
           call.onStatus(listening)
           if (!text || (overlap && (filler.test(text) || player.likelyEcho(text)))) return
+          call.onClip(clip, text)
           if (!didInterrupt) call.onInterrupt()
           call.onText(text, audio.length / 16000)
         })

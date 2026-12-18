@@ -77,8 +77,9 @@ function compare(expected: string, actual: string) {
   )
 }
 
-async function referencePhones(phrase: string) {
+async function referencePhones(phrase: string, signal: AbortSignal) {
   const { rate, samples } = await infer({ text: phrase, speed: 0.9 })
+  signal.throwIfAborted()
   const render = new OfflineAudioContext(1, Math.ceil((samples.length * 16000) / rate), 16000)
   const audio = render.createBuffer(1, samples.length, rate)
   audio.getChannelData(0).set(samples)
@@ -87,6 +88,7 @@ async function referencePhones(phrase: string) {
   source.connect(render.destination)
   source.start()
   const reference = await render.startRendering()
+  signal.throwIfAborted()
   return infer({ sample: reference.getChannelData(0) })
 }
 
@@ -94,14 +96,16 @@ export async function assessPronunciation(
   text: string,
   recordingUrl: string,
   reference: { current: { phrase: string; phones: string } | null },
+  signal: AbortSignal,
 ): Promise<string> {
   const phrase = text.trim()
   if (!phrase || phrase.split(/\s+/).length > 12 || phrase.length > 120) {
     throw new Error('Chọn một câu tiếng Anh ngắn, tối đa 12 từ.')
   }
-  const bytes = await (await fetch(recordingUrl)).arrayBuffer()
+  const bytes = await (await fetch(recordingUrl, { signal })).arrayBuffer()
   const decoder = new OfflineAudioContext(1, 1, 16000)
   const recording = await decoder.decodeAudioData(bytes)
+  signal.throwIfAborted()
   if (recording.duration > 12) throw new Error('Hãy thu lại một câu dưới 12 giây.')
   const learner = recording.getChannelData(0)
   if (!learner.some((value) => Math.abs(value) > 0.01))
@@ -111,7 +115,8 @@ export async function assessPronunciation(
   // reference transcription in the practice session, never the learner's PCM.
   const expected = reference.current?.phrase === phrase
     ? reference.current.phones
-    : await referencePhones(phrase)
+    : await referencePhones(phrase, signal)
+  signal.throwIfAborted()
   if (expected) reference.current = { phrase, phones: expected }
   const actual = await infer({ sample: learner })
   return compare(expected, actual)

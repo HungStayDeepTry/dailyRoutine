@@ -36,16 +36,21 @@ export function useVoice(options: VoiceOptions) {
   const [recordingSample, setRecordingSample] = useState(false)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('Sẵn sàng')
-  const [lastRecording, setLastRecording] = useState<string | null>(null)
+  const [lastRecording, setLastRecording] = useState<{ url: string; text: string } | null>(null)
   const recordingUrl = useRef<string | null>(null)
   const [player] = useState(() => new Playback(setPlayback, setError, options.privateAudio))
   const session = useRef<AbortController | null>(null)
 
-  const saveClip = useCallback((audio: Blob) => {
+  const clearRecording = useCallback(() => {
+    if (recordingUrl.current) URL.revokeObjectURL(recordingUrl.current)
+    recordingUrl.current = null
+    setLastRecording(null)
+  }, [])
+
+  const saveClip = useCallback((audio: Blob, text: string) => {
     if (recordingUrl.current) URL.revokeObjectURL(recordingUrl.current)
     recordingUrl.current = URL.createObjectURL(audio)
-    setLastRecording(recordingUrl.current)
-    return recordingUrl.current
+    setLastRecording({ url: recordingUrl.current, text: text.trim() })
   }, [])
 
   const stop = useCallback(() => {
@@ -116,20 +121,22 @@ export function useVoice(options: VoiceOptions) {
     }
   }, [player, saveClip, stop, unlock])
 
-  const recordSample = useCallback(async () => {
+  const recordSample = useCallback(async (text: string) => {
     stop()
     setError('')
+    // Lock the controls while the permission prompt is open too.
+    setRecordingSample(true)
+    setStatus('Đang chuẩn bị micro')
     const controller = new AbortController()
     session.current = controller
     try {
       const clip = await recordClip(controller.signal, () => {
-        setRecordingSample(true)
         setStatus('Đang thu mẫu · 5 giây')
       })
       controller.signal.throwIfAborted()
-      return saveClip(clip)
+      saveClip(clip, text)
     } catch (error) {
-      if (controller.signal.aborted) throw new Error('Đã dừng thu âm.')
+      if (controller.signal.aborted) return
       throw new Error(explain(error))
     } finally {
       if (session.current === controller) {
@@ -170,6 +177,7 @@ export function useVoice(options: VoiceOptions) {
     recordingSample,
     error,
     lastRecording,
+    clearRecording,
     status:
       playback === 'playing'
         ? 'Đang nói'
