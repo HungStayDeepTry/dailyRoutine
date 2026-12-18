@@ -608,11 +608,9 @@ export function App() {
               level={plan.level}
               kind={activity}
               minutes={activities.find((a) => a.kind === activity)!.minutes}
-              speak={(text) => {
-                player.cancel()
-                player.speak(text)
-              }}
-              cancel={player.cancel}
+              player={player}
+              voice={profile.voice}
+              speed={profile.speed}
               ask={askForExercise}
               onDone={(r) => finish(activity, r)}
               draft={String(db[key]?.value || '')}
