@@ -19,12 +19,12 @@ function send(message: Reply) {
 }
 
 const tasks = {
-  talk: "You're talking to a friend in a live voice call. Respond directly to what they just said. Use everyday spoken English, contractions and one or two short sentences. Stay in character. Skip introductions, stage directions and teaching tips. Ask at most one follow-up, only when natural.",
+  talk: 'Reply in plain spoken English. Stay in character. Use one short sentence, about eight words, unless asked for detail.',
   feedback:
     'Check the learner’s English. If it is correct, say so. Otherwise give a correction, explain briefly and offer a natural example.',
   exercise: 'Help with this English practice task. Use short, practical examples.',
   summary:
-    'Summarize the learner’s conversation and useful next step in two sentences. Exclude sensitive details.',
+    'Summarize this conversation and a useful next step in one short English sentence. Exclude sensitive details.',
   report:
     'You are an English conversation tutor. Ask a practical question for the next practice session.',
 }
@@ -57,14 +57,16 @@ function prompt(request: ChatRequest) {
     ]
   }
   const system = [
-    'You are an English practice partner. Speak only English. Use plain text.',
     tasks[mode],
     'Level: ' + level + '. Topic: ' + topic.slice(0, 360),
     memory && 'Background: ' + memory.slice(0, 220),
   ]
     .filter(Boolean)
     .join('\n')
-  const turns = messages.slice(-5).map(({ role, content }) => ({ role, content: content.slice(-450) }))
+  const turns = messages.slice(-5).map(({ role, content }) => ({
+    role,
+    content: content.slice(-450),
+  }))
   if (mode === 'summary') {
     return [
       { role: 'system', content: system },
@@ -98,39 +100,54 @@ async function start() {
     },
   })
   // Only one WASM inference at a time. Queued turns can also be interrupted.
-  const jobs = new Map<number, InterruptableStoppingCriteria>()
+  const jobs = new Map<number, { stop: InterruptableStoppingCriteria; summary: boolean }>()
   let queue = Promise.resolve()
   self.onmessage = ({ data }: MessageEvent<Command>) => {
     const { id } = data
     if ('cancel' in data) {
-      jobs.get(id)?.interrupt()
+      jobs.get(id)?.stop.interrupt()
+      jobs.delete(id)
       return
     }
+    const summary = data.request.mode === 'summary'
+    if (!summary) {
+      for (const job of jobs.values()) if (job.summary) job.stop.interrupt()
+    }
     const stop = new InterruptableStoppingCriteria()
-    jobs.set(id, stop)
-    queue = queue.then(async () => {
+    jobs.set(id, { stop, summary })
+    const run = async () => {
       try {
         if (stop.interrupted) return
+        // Keep background output private until complete so a restart never duplicates text.
+        let summaryText = ''
         const options = {
           streamer: new TextStreamer(generate.tokenizer, {
             skip_prompt: true,
             callback_function: (text) => {
-              if (text && !stop.interrupted) send({ type: 'token', id, text })
+              if (summary) summaryText += text
+              else if (text && !stop.interrupted) send({ type: 'token', id, text })
             },
           }),
           stopping_criteria: [stop],
-          max_new_tokens: data.request.mode === 'talk' ? 75 : 140,
+          max_new_tokens: summary ? 48 : data.request.mode === 'talk' ? 75 : 140,
           repetition_penalty: 1.1,
           do_sample: false,
         }
         await generate(prompt(data.request), options)
-        if (!stop.interrupted) send({ type: 'done', id })
+        if (stop.interrupted) return
+        if (summary) send({ type: 'token', id, text: summaryText })
+        send({ type: 'done', id })
       } catch {
-        send({ type: 'failed', id })
+        if (!stop.interrupted) send({ type: 'failed', id })
       } finally {
-        jobs.delete(id)
+        // Explicit cancellation removes the job. Preempted summaries resume behind live turns.
+        if (summary && stop.interrupted && jobs.has(id)) {
+          stop.reset()
+          queue = queue.then(run)
+        } else jobs.delete(id)
       }
-    })
+    }
+    queue = queue.then(run)
   }
   send({ type: 'ready' })
 }

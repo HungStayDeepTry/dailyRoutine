@@ -47,21 +47,30 @@ export class Playback {
   private context?: AudioContext
   private controller = new AbortController()
   private queue: Promise<void> = Promise.resolve()
+  private synthesis: Promise<void> = Promise.resolve()
   private pending = 0
+  private audible = false
   private retryAt = 0
   private stateChanged: (state: PlaybackState) => void
   private notify: (error: string) => void
   private lastText = ''
   private lastEnded = 0
-  private replay?: { text: string; speed: number; buffer: AudioBuffer }
+  private replay = new Map<string, AudioBuffer>()
 
   constructor(stateChanged: (state: PlaybackState) => void, notify: (error: string) => void) {
     this.stateChanged = stateChanged
     this.notify = notify
   }
 
+  // Keep listening while the first buffer is being prepared. Once audio starts,
+  // protect the microphone from echoes until the whole turn has played.
   get speaking() {
-    return this.pending > 0
+    return this.audible
+  }
+
+  private started() {
+    this.audible = true
+    this.stateChanged('playing')
   }
 
   // Call while the browser still has user activation, particularly on iOS.
@@ -96,7 +105,7 @@ export class Playback {
       }
       utterance.rate = speed
       utterance.onstart = () => {
-        if (!signal.aborted) this.stateChanged('playing')
+        if (!signal.aborted) this.started()
       }
       const finish = () => {
         signal.removeEventListener('abort', finish)
@@ -113,18 +122,23 @@ export class Playback {
     })
   }
 
-  private async local(text: string, speed: number, signal: AbortSignal) {
-    // Keep just the latest phrase so replay can start immediately.
-    let buffer = this.replay?.text === text && this.replay.speed === speed ? this.replay.buffer : null
-    if (!buffer) {
-      await prepareVoice()
-      if (signal.aborted) return
-      const { rate, samples } = await infer({ text, speed })
-      if (signal.aborted) return
-      buffer = this.unlock().createBuffer(1, samples.length, rate)
-      buffer.getChannelData(0).set(samples)
-      this.replay = { text, speed, buffer }
-    }
+  private async synthesize(text: string, speed: number, signal: AbortSignal) {
+    // A streamed reply normally has two parts. Reuse both for instant replay.
+    const key = speed + ':' + text
+    const cached = this.replay.get(key)
+    if (cached) return cached
+    await prepareVoice()
+    if (signal.aborted) return
+    const { rate, samples } = await infer({ text, speed })
+    if (signal.aborted) return
+    const buffer = this.unlock().createBuffer(1, samples.length, rate)
+    buffer.getChannelData(0).set(samples)
+    if (this.replay.size >= 2) this.replay.delete(this.replay.keys().next().value!)
+    this.replay.set(key, buffer)
+    return buffer
+  }
+
+  private async playBuffer(buffer: AudioBuffer, signal: AbortSignal) {
     const context = this.unlock()
     if (context.state !== 'running') throw new Error('Audio unavailable')
     const source = context.createBufferSource()
@@ -139,7 +153,7 @@ export class Playback {
         resolve()
       }
       source.start()
-      this.stateChanged('playing')
+      this.started()
     })
   }
 
@@ -149,20 +163,39 @@ export class Playback {
     const signal = this.controller.signal
     this.pending++
     if (this.pending === 1) this.stateChanged('preparing')
+    // Synthesize one phrase ahead of playback. Serialize inference so a cancellation
+    // can discard the waiting phrase before it reaches the shared Heart worker.
+    const prepare = (text: string) => {
+      if (!neural || isVietnamese(text) || Date.now() < this.retryAt) return Promise.resolve(undefined)
+      const result = this.synthesis
+        .then(async () => {
+          if (signal.aborted || Date.now() < this.retryAt) return
+          return this.synthesize(text, speed, signal)
+        })
+        .catch(() => {
+          if (!signal.aborted) this.fallback()
+          return undefined
+        })
+      this.synthesis = result.then(() => {})
+      return result
+    }
+    let prepared = prepare(parts[0])
     this.queue = this.queue
       .then(async () => {
-        for (const text of parts) {
+        for (const [i, text] of parts.entries()) {
           if (signal.aborted) return
-          this.lastText = text
           this.stateChanged('preparing')
-          if (neural && Date.now() >= this.retryAt && !isVietnamese(text)) {
+          const buffer = await prepared
+          if (signal.aborted) return
+          if (i + 1 < parts.length) prepared = prepare(parts[i + 1])
+          this.lastText = text
+          if (buffer) {
             try {
-              await this.local(text, speed, signal)
+              await this.playBuffer(buffer, signal)
               continue
             } catch {
               if (signal.aborted) return
-              this.retryAt = Date.now() + 30_000
-              this.notify('Chưa phát được giọng Heart. Tạm dùng giọng đọc của máy.')
+              this.fallback()
             }
           }
           await this.browser(text, speed, signal)
@@ -175,8 +208,16 @@ export class Playback {
         if (signal.aborted) return
         this.lastEnded = performance.now()
         this.pending--
-        if (!this.speaking) this.stateChanged('idle')
+        if (!this.pending) {
+          this.audible = false
+          this.stateChanged('idle')
+        }
       })
+  }
+
+  private fallback() {
+    this.retryAt = Date.now() + 30_000
+    this.notify('Chưa phát được giọng Heart. Tạm dùng giọng đọc của máy.')
   }
 
   cancel() {
@@ -184,13 +225,15 @@ export class Playback {
     this.controller = new AbortController()
     this.queue = Promise.resolve()
     this.pending = 0
+    if (this.audible) this.lastEnded = performance.now()
+    this.audible = false
     window.speechSynthesis?.cancel()
     this.stateChanged('idle')
   }
 
   dispose() {
     this.cancel()
-    this.replay = undefined
+    this.replay.clear()
     void this.context?.close()
     this.context = undefined
   }

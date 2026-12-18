@@ -47,7 +47,7 @@ type Props = {
   onEnd: (completed: boolean, note: string) => void
 }
 const prompts = [
-  'Chat casually. Keep each turn to about 20 words.',
+  'Chat casually, like a friend on a call.',
   'Play the other person in a realistic roleplay. Start in character and introduce an unexpected constraint.',
   'Give one quick real-life situation at a time. Wait for my spontaneous reply.',
   'Model one short English phrase, then wait for me to repeat it. Give another when I am ready.',
@@ -73,6 +73,24 @@ const nextQuestions = [
 ]
 const errors =
   /correct (?:me|my|the)|review (?:our|my)|any mistakes|sửa (?:câu|giúp|lỗi|cho)|góp ý|nói .*tự nhiên|say .*more naturally|check my (?:english|grammar)/i
+
+// Both chat backends stream a growing prefix. Wait for whitespace so a decimal,
+// a split token or punctuation inside a word can't trigger playback.
+function firstPhrase(text: string) {
+  const breaks =
+    /[.!?,;:]+[”"')]*(?=\s)|\s+(?=(?:and|but|or|because|so|while|before|after|when|if|instead|then|to|with|for|in|at|on|from|\d+\.)\s)/gi
+  for (const match of text.matchAll(breaks)) {
+    const phrase = text.slice(0, match.index + match[0].length)
+    if (!/\p{L}/u.test(phrase) || /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|etc)|\b[A-Za-z])\.$/i.test(phrase))
+      continue
+    const continuation = text.slice(phrase.length)
+    const words = phrase.trim().split(/\s+/).length
+    if (/[.!?]/.test(match[0])) return phrase
+    if (/^(?:to|with|for|in|at|on|from)\s/i.test(continuation) && words < 7) continue
+    if (words >= 4) return phrase
+  }
+  return ''
+}
 
 function feedbackTarget(history: Message[], request: string) {
   const previous = history.filter((m) => m.role === 'user' && !m.feedback).map((m) => m.content)
@@ -101,6 +119,10 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
   const [voiceLoading, setVoiceLoading] = useState(false)
   const [speakOn, setSpeakOn] = useState(true)
   const speakerEnabled = useRef(true)
+  const autoRead = useRef(false)
+  const keyboardOpen = useRef(showText)
+  keyboardOpen.current = showText
+  const lastSpeech = useRef<{ answer: string; parts: string[] } | null>(null)
   const [text, setText] = useState('')
   const [partial, setPartial] = useState('')
   const [loading, setLoading] = useState(false)
@@ -255,8 +277,21 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     if (!seconds && !retry) setText('')
     setWarning('')
     setLoading(true)
+    autoRead.current = speakerEnabled.current
+    const parts: string[] = []
+    let spokenPrefix = ''
     const update = (value: string) => {
-      if (!abort.signal.aborted) setPartial(value)
+      if (abort.signal.aborted) return
+      if (keyboardOpen.current) setPartial(value)
+      // Keep corrections, pronunciation models and readings intact.
+      if (spokenPrefix || feedback || isPractice || doc || !autoRead.current) return
+      spokenPrefix = firstPhrase(value.trimStart())
+      if (spokenPrefix) {
+        // A comma keeps the voice in mid-sentence at a conjunction.
+        const first = /\s$/.test(spokenPrefix) ? spokenPrefix.trimEnd() + ',' : spokenPrefix
+        parts.push(first)
+        voice.speak(first)
+      }
     }
     try {
       let answer: string
@@ -295,13 +330,19 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
           answer = material(topics[turn % topics.length].id, profile.level).phrases[0].en
       }
       if (abort.signal.aborted) return
-      // Render short turns together so the voice can carry intonation across sentences.
-      // For corrections, speak the corrected version without reading the original mistake aloud.
-      if (speakerEnabled.current) voice.speak(answer)
+      const remaining = answer.slice(spokenPrefix.length).trim()
+      if (autoRead.current) {
+        if (remaining) {
+          parts.push(remaining)
+          voice.speak(remaining)
+        }
+        lastSpeech.current = { answer, parts }
+      }
       if (target) answer = '“' + target + '”\n\n' + answer
       save({ ...base, messages: [...base.messages, { role: 'assistant', content: answer, feedback }] })
     } catch (error) {
       if (!abort.signal.aborted) {
+        if (spokenPrefix && autoRead.current) voice.cancel()
         setWarning((error as Error).message)
         setRetryLast(!opening)
       }
@@ -363,6 +404,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     stopAnswer()
     voice.stop()
     if (startedChat && hasAnswer) put({ ['time/' + session.id]: elapsed })
+    lastSpeech.current = null
     setSession(startConversation({ topic, mode }, day))
     initialLength.current = 0
     started.current = 0
@@ -375,9 +417,15 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     showOptions(false)
     onReset()
   }
-  function listen(s: string) {
+  function silenceReply() {
+    autoRead.current = false
     voice.cancel()
-    voice.speak(s)
+  }
+  function listen(s: string) {
+    silenceReply()
+    const last = lastSpeech.current
+    if (last?.answer === s) last.parts.forEach(voice.speak)
+    else voice.speak(s)
   }
   function toggleMic() {
     if (voice.active) {
@@ -390,7 +438,10 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
     void voice.start()
   }
   function toggleKeyboard() {
-    if (!showText && voice.active) voice.stop()
+    if (!showText && voice.active) {
+      autoRead.current = false
+      voice.stop()
+    }
     setShowText(!showText)
   }
   function openWithAI() {
@@ -473,7 +524,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
             aria-label={speakOn ? 'Tắt loa' : 'Bật loa'}
             onClick={() => {
               if (!speakOn) voice.unlock()
-              voice.cancel()
+              silenceReply()
               speakerEnabled.current = !speakOn
               setSpeakOn(!speakOn)
             }}
@@ -675,7 +726,7 @@ export function Talk({ profile, initial, memory, day, onEnd, settings, onReset }
               value={file}
               onChange={attach}
               speak={listen}
-              cancel={voice.cancel}
+              cancel={silenceReply}
             />
             <textarea
               aria-label="Tin nhắn"
